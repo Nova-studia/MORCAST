@@ -95,11 +95,58 @@ test("vincular: gafete sin serie guardada la guarda; serie distinta a la guardad
     decidirVinculo({ gafete: { ...gafete, chip_serie: null }, empleado, uid: UID, serie: SERIE }),
     { ok: true, guardarSerie: true, exigeSerie: true },
   );
-  assert.deepEqual(
-    decidirVinculo({ gafete, empleado, uid: UID, serie: "04FFFFFFFFFFFF" }),
-    { ok: false, motivo: "serieOtra" },
-  );
   assert.deepEqual(decidirVinculo({ gafete, empleado, uid: UID, serie: SERIE }), { ok: true, guardarSerie: false, exigeSerie: true });
+});
+
+// 7-dic-2026: cada gafete trae un chip extra (tarjeta de repuesto con el mismo enlace).
+const EXTRA = "04FFFFFFFFFFFF";
+
+test("vincular con un 2.º chip lo guarda como chip extra si el gafete aún no tiene", () => {
+  const { gafete, empleado } = base();
+  assert.deepEqual(
+    decidirVinculo({ gafete, empleado, uid: UID, serie: EXTRA }),
+    { ok: true, guardarSerie: false, guardarSerie2: true, exigeSerie: true },
+  );
+});
+
+test("vincular con el chip extra ya guardado no guarda nada", () => {
+  const { gafete, empleado } = base();
+  assert.deepEqual(
+    decidirVinculo({ gafete: { ...gafete, chip_serie_2: EXTRA }, empleado, uid: UID, serie: EXTRA }),
+    { ok: true, guardarSerie: false, exigeSerie: true },
+  );
+});
+
+test("sin chip principal (se quitó): el extra no se duplica y un chip nuevo pasa a principal", () => {
+  const { gafete, empleado } = base();
+  const soloExtra = { ...gafete, chip_serie: null, chip_serie_2: EXTRA };
+  assert.deepEqual(decidirVinculo({ gafete: soloExtra, empleado, uid: UID, serie: EXTRA }), { ok: true, guardarSerie: false, exigeSerie: true });
+  assert.deepEqual(decidirVinculo({ gafete: soloExtra, empleado, uid: UID, serie: SERIE }), { ok: true, guardarSerie: true, exigeSerie: true });
+});
+
+test("vincular con un 3.er chip → chipsLlenos", () => {
+  const { gafete, empleado } = base();
+  assert.deepEqual(
+    decidirVinculo({ gafete: { ...gafete, chip_serie_2: EXTRA }, empleado, uid: UID, serie: "04EEEEEEEEEEEE" }),
+    { ok: false, motivo: "chipsLlenos" },
+  );
+  assert.ok(TEXTOS_GAFETE.chipsLlenos.includes("2 chips"));
+});
+
+test("entrar: vale el chip principal y el extra; otro chip no", () => {
+  const b = base();
+  const conExtra = { ...b, gafete: { ...b.gafete, chip_serie_2: EXTRA } };
+  assert.deepEqual(decidirEntrada({ ...conExtra, serie: SERIE }), { ok: true });
+  assert.deepEqual(decidirEntrada({ ...conExtra, serie: EXTRA }), { ok: true });
+  assert.deepEqual(decidirEntrada({ ...conExtra, serie: "04EEEEEEEEEEEE" }), NO_ENTRA_CONTANDO);
+  // Sin chip extra guardado, el 2.º chip no entra: primero hay que vincularlo.
+  assert.deepEqual(decidirEntrada({ ...b, serie: EXTRA }), NO_ENTRA_CONTANDO);
+});
+
+test("entrar: si solo queda el chip extra (se quitó el principal) también entra", () => {
+  const b = base();
+  assert.deepEqual(decidirEntrada({ ...b, gafete: { ...b.gafete, chip_serie: null, chip_serie_2: EXTRA }, serie: EXTRA }), { ok: true });
+  assert.deepEqual(decidirEntrada({ ...b, gafete: { ...b.gafete, chip_serie: null }, serie: SERIE }), NO_ENTRA_CONTANDO);
 });
 
 test("vincular sin serie (iPhone que no la lee) no exige serie", () => {

@@ -44,6 +44,7 @@ export async function POST(peticion) {
       aparato: r.cuerpo.aparato,
       exigeSerie: d.exigeSerie,
       guardarSerie: d.guardarSerie,
+      guardarSerie2: d.guardarSerie2,
       serie: p.serie,
       // Con segundo paso: el dueño y los admins lo acaban de pasar (arriba) o
       // el servidor no lo pide. Un chofer, no: si luego lo ascienden, su
@@ -55,7 +56,7 @@ export async function POST(peticion) {
       accion: "gafete_vincular",
       tabla: "gafetes",
       registroId: gafete.id,
-      detalle: { telefono: par.id, aparato: String(r.cuerpo.aparato || "").slice(0, 60), sinSerie: !d.exigeSerie },
+      detalle: { telefono: par.id, aparato: String(r.cuerpo.aparato || "").slice(0, 60), sinSerie: !d.exigeSerie, chipExtra: d.guardarSerie2 || undefined },
     });
     return responder({ ok: true, nombre: empleado.nombre });
   } catch (e) {

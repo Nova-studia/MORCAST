@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { DeviceMobile } from "@phosphor-icons/react/dist/ssr";
 import { MAX_FALLOS_TELEFONO } from "@/lib/gafete-acceso.mjs";
 import { fechaLarga } from "@/lib/portal-datos";
-import { leerAcceso, ligarCuentaApp, desvincularTelefono } from "../acciones";
+import { leerAcceso, ligarCuentaApp, desvincularTelefono, quitarChipGafete } from "../acciones";
 import { Insignia } from "../piezas";
 import s from "../personal.module.css";
 
@@ -25,6 +25,7 @@ export default function AccesoApp({ empleadoId, activo }) {
   const [aviso, setAviso] = useState("");
   const [ocupado, setOcupado] = useState(false);
   const [quitar, setQuitar] = useState(null); // id del teléfono por confirmar
+  const [quitarChip, setQuitarChip] = useState(null); // "principal" | "extra" por confirmar
 
   const cargar = useCallback(async () => {
     setAcceso(await leerAcceso(empleadoId).catch(() => ({ ok: false, motivo: "No se pudo leer el acceso a la app." })));
@@ -37,6 +38,7 @@ export default function AccesoApp({ empleadoId, activo }) {
     const r = await accion().catch(() => ({ ok: false, motivo: "No se pudo completar. Revisa tu conexión." }));
     setOcupado(false);
     setQuitar(null);
+    setQuitarChip(null);
     if (!r.ok) { setAviso(r.motivo); return; }
     await cargar();
   };
@@ -107,6 +109,41 @@ export default function AccesoApp({ empleadoId, activo }) {
           )}
           {quitar && (
             <p className={s.nota}>Ese teléfono ya no entrará con el gafete. Para volver a usarlo, la persona entra con su correo y lo vincula otra vez.</p>
+          )}
+
+          {acceso.chips && (
+            <>
+              <h3 style={{ fontSize: "0.95rem", margin: "1.1rem 0 0.5rem" }}>Chips del gafete</h3>
+              <ul className={s.historial} aria-label="Chips del gafete">
+                {[
+                  ["principal", "Chip 1 (el primero que se vinculó)"],
+                  ["extra", "Chip 2 (tarjeta de repuesto)"],
+                ].map(([cual, nombre]) => (
+                  <li key={cual}>
+                    <span>{nombre}</span>
+                    {acceso.chips[cual]
+                      ? <Insignia clase="ok">Registrado</Insignia>
+                      : <small>Sin registrar</small>}
+                    {acceso.chips[cual] && (quitarChip === cual ? (
+                      <span className={s.pie}>
+                        <button type="button" className="pt-btn" style={{ borderColor: "var(--pt-error)", color: "var(--pt-error)" }}
+                          disabled={ocupado} onClick={() => hacer(() => quitarChipGafete(empleadoId, cual))}>
+                          Sí, quitar
+                        </button>
+                        <button type="button" className="pt-btn" disabled={ocupado} onClick={() => setQuitarChip(null)}>Cancelar</button>
+                      </span>
+                    ) : (
+                      <button type="button" className="pt-btn" disabled={ocupado} onClick={() => setQuitarChip(cual)}>Quitar</button>
+                    ))}
+                  </li>
+                ))}
+              </ul>
+              <p className={s.nota}>
+                {quitarChip
+                  ? "Esa tarjeta dejará de abrir sesión al instante. La otra sigue funcionando sin volver a vincular."
+                  : "Para registrar la tarjeta de repuesto: en la app, Mi cuenta → Volver a vincular mi gafete, y acercar el chip nuevo. Desde ahí entra con cualquiera de las dos."}
+              </p>
+            </>
           )}
         </>
       )}

@@ -29,7 +29,17 @@ export const TEXTOS_GAFETE = {
   usaCorreo: "Demasiados intentos con el gafete. Entra con tu correo.",
   sinCuenta: "Este gafete no está ligado a tu cuenta. Pídele a un administrador que lo ligue.",
   serieOtra: "Este no es el chip de tu gafete.",
+  chipsLlenos: "Tu gafete ya tiene sus 2 chips registrados y este no es ninguno. Pide en la oficina que quiten el que se perdió.",
 };
+
+/**
+ * Las series que valen para el gafete: la del chip principal y la del chip
+ * extra (7-dic-2026: cada empleado trae una tarjeta de repuesto con el mismo
+ * enlace). Cualquiera de las dos puede faltar.
+ */
+export function seriesDe(gafete) {
+  return [gafete?.chip_serie, gafete?.chip_serie_2].filter(Boolean);
+}
 
 const SECRETO_RE = /^[A-Za-z0-9_-]{43,128}$/;
 
@@ -70,7 +80,7 @@ export function decidirEntrada({ gafete, empleado, perfil, par, serie, hashRecib
   if (gafete?.estado !== "vigente" || empleado?.estado !== "activo") return falla;
   if (!empleado.perfil_id || empleado.perfil_id !== par.perfil_id) return falla;
   if (!perfil || perfil.id !== par.perfil_id || perfil.activo === false || !ROLES_GAFETE.includes(perfil.rol)) return falla;
-  if (par.exige_serie && (!serie || serie !== gafete.chip_serie)) return falla;
+  if (par.exige_serie && (!serie || !seriesDe(gafete).includes(serie))) return falla;
   if (!hashRecibido || hashRecibido !== par.secreto_hash) return falla;
   return { ok: true };
 }
@@ -79,8 +89,15 @@ export function decidirEntrada({ gafete, empleado, perfil, par, serie, hashRecib
 export function decidirVinculo({ gafete, empleado, uid, serie } = {}) {
   if (gafete?.estado !== "vigente" || empleado?.estado !== "activo") return { ok: false, motivo: "noEntra" };
   if (!uid || empleado.perfil_id !== uid) return { ok: false, motivo: "sinCuenta" };
-  if (gafete.chip_serie && serie && serie !== gafete.chip_serie) return { ok: false, motivo: "serieOtra" };
-  return { ok: true, guardarSerie: !gafete.chip_serie && Boolean(serie), exigeSerie: Boolean(serie) };
+  // Un chip nuevo en un gafete que ya tiene uno: se guarda como chip extra
+  // (solo uno). Vincular exige la sesión de la cuenta del empleado, así que
+  // quien lo hace ya podría entrar con su correo.
+  if (gafete.chip_serie && serie && !seriesDe(gafete).includes(serie)) {
+    if (gafete.chip_serie_2) return { ok: false, motivo: "chipsLlenos" };
+    return { ok: true, guardarSerie: false, guardarSerie2: true, exigeSerie: true };
+  }
+  const guardarSerie = !gafete.chip_serie && Boolean(serie) && !seriesDe(gafete).includes(serie);
+  return { ok: true, guardarSerie, exigeSerie: Boolean(serie) };
 }
 
 /**

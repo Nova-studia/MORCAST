@@ -18,7 +18,7 @@ import {
   anotarChip,
   enlazarJefes,
 } from "@/lib/personal-servidor";
-import { accesoDe, ligarCuenta, desvincular, cerrarVinculosAjenos } from "@/lib/gafete-acceso-servidor";
+import { accesoDe, ligarCuenta, desvincular, cerrarVinculosAjenos, quitarChip } from "@/lib/gafete-acceso-servidor";
 import { puedeLigarse } from "@/lib/gafete-acceso.mjs";
 
 /**
@@ -231,6 +231,22 @@ export async function ligarCuentaApp(empleadoId, perfilId) {
   } catch (e) {
     console.error("[personal] ligarCuentaApp:", e?.message || e);
     return { ok: false, motivo: "No se pudo guardar. Inténtalo otra vez." };
+  }
+}
+
+/** Quita el chip principal o el extra del gafete vigente (se perdió esa tarjeta). */
+export async function quitarChipGafete(empleadoId, cual) {
+  const { error } = await entrar();
+  if (error) return { ok: false, motivo: error };
+  if (cual !== "principal" && cual !== "extra") return { ok: false, motivo: "Chip no válido." };
+  if (!haySupabase()) return { ok: false, motivo: "Sin base de datos no hay chips que quitar." };
+  try {
+    if (!(await quitarChip(null, { empleadoId, cual }))) return { ok: false, motivo: "Este empleado no tiene gafete vigente." };
+    await registrar({ accion: "gafete_quitar_chip", tabla: "empleados", registroId: empleadoId, detalle: { chip: cual } });
+    return { ok: true };
+  } catch (e) {
+    console.error("[personal] quitarChipGafete:", e?.message || e);
+    return { ok: false, motivo: "No se pudo quitar el chip. Inténtalo otra vez." };
   }
 }
 

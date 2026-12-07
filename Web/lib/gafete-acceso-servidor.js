@@ -29,7 +29,7 @@ function revisar({ data, error }, que) {
 export async function leerParaEntrar(sb, codigo, dispositivoId) {
   const db = sbDe(sb);
   const [gafete, par] = await Promise.all([
-    db.from("gafetes").select("id, empleado_id, estado, chip_serie").eq("codigo", codigo).maybeSingle()
+    db.from("gafetes").select("id, empleado_id, estado, chip_serie, chip_serie_2").eq("codigo", codigo).maybeSingle()
       .then((r) => revisar(r, "leer gafete")),
     db.from("gafete_telefonos")
       .select("id, perfil_id, exige_serie, con_pase, fallos, desvinculado_en, secreto_hash, gafetes!inner(codigo)")
@@ -95,12 +95,21 @@ export async function anotarUso(sb, parId) {
 /**
  * Vincula el gafete a este teléfono. Un vínculo vigente previo del mismo
  * par se cierra antes (la app manda un secreto nuevo en cada vínculo). La serie se
- * guarda solo si el gafete todavía no tenía.
+ * guarda solo si el gafete todavía no tenía; la del chip extra (7-dic), solo
+ * si aún no tenía extra.
  */
-export async function vincular(sb, { gafeteId, perfilId, dispositivoId, secretoHash, aparato, exigeSerie, guardarSerie, serie, conPase = false }) {
+export async function vincular(sb, { gafeteId, perfilId, dispositivoId, secretoHash, aparato, exigeSerie, guardarSerie, guardarSerie2 = false, serie, conPase = false }) {
   const db = sbDe(sb);
   if (guardarSerie && serie) {
     revisar(await db.from("gafetes").update({ chip_serie: serie }).eq("id", gafeteId).is("chip_serie", null), "guardar serie");
+  }
+  if (guardarSerie2 && serie) {
+    const hecho = revisar(
+      await db.from("gafetes").update({ chip_serie_2: serie }).eq("id", gafeteId).is("chip_serie_2", null).select("id"),
+      "guardar serie del chip extra",
+    );
+    // Otro vínculo le ganó el lugar del chip extra: no dejar un par que no entraría.
+    if (!hecho?.length) throw new Error("el gafete ya tiene sus 2 chips");
   }
   revisar(
     await db.from("gafete_telefonos").update({ desvinculado_en: ahora(), desvinculado_por: perfilId })
@@ -169,7 +178,40 @@ export async function accesoDe(sb, empleadoId) {
     perfilId: empleado?.perfil_id || null,
     cuentas: (perfiles || []).map((p) => ({ ...p, ligadoA: ligadoA.get(p.id) || null })),
     telefonos,
+    chips: await chipsDe(db, empleadoId),
   };
+}
+
+/**
+ * Los chips del gafete vigente (7-dic-2026): `{ principal, extra }`, cada uno
+ * true si ya se registró su serie. La serie en sí no sale del servidor.
+ */
+async function chipsDe(db, empleadoId) {
+  const g = revisar(
+    await db.from("gafetes").select("chip_serie, chip_serie_2").eq("empleado_id", empleadoId).eq("estado", "vigente").maybeSingle(),
+    "leer chips",
+  );
+  return { principal: Boolean(g?.chip_serie), extra: Boolean(g?.chip_serie_2) };
+}
+
+/**
+ * Quita un chip del gafete vigente (se perdió una de las dos tarjetas).
+ * `cual`: "principal" o "extra". Si se quita el principal y hay extra, el
+ * extra pasa a principal. El chip que se quita deja de abrir sesión al
+ * instante; la tarjeta que se queda sigue entrando sin volver a vincular.
+ */
+export async function quitarChip(sb, { empleadoId, cual }) {
+  const db = sbDe(sb);
+  const g = revisar(
+    await db.from("gafetes").select("id, chip_serie, chip_serie_2").eq("empleado_id", empleadoId).eq("estado", "vigente").maybeSingle(),
+    "leer gafete vigente",
+  );
+  if (!g) return false;
+  const cambio = cual === "principal"
+    ? { chip_serie: g.chip_serie_2 || null, chip_serie_2: null }
+    : { chip_serie_2: null };
+  revisar(await db.from("gafetes").update(cambio).eq("id", g.id), "quitar chip");
+  return true;
 }
 
 /** Liga (o desliga, con `perfilId` null) la cuenta de la app de un empleado. */
