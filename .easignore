@@ -6,8 +6,11 @@
 # solo en subir, casi todo Web/node_modules y Web/.next, que a una compilación
 # de Android no le sirven de nada.
 
-# La web entera: no interviene en la app
-Web/
+# La web entera: no interviene en la app. Con "/" al inicio: solo la carpeta
+# Web/ de la raíz. Sin él, "Web/" también tapaba "App Android/src/web/" (EAS
+# no distingue mayúsculas) y el build de Android 1.2.0 falló el 7-dic-2026
+# con "Unable to resolve module ../web/puntos-cliente.mjs".
+/Web/
 
 # OJO: NO excluir ni "App IOS/" ni "App Android/". EAS SOLO lee este archivo
 # (el de la raíz; el .easignore de la carpeta de la app solo cuenta con
