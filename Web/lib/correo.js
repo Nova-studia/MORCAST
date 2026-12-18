@@ -339,6 +339,47 @@ export async function correoSaldoResuelto({ correo, empresa, monto, aplicado, no
   });
 }
 
+/** Al CLIENTE: la oficina le generó un pago con fecha límite. */
+export async function correoPagoGenerado({
+  correo, empresa, concepto, periodo, subtotal, iva, total, fechaLimite, formaPago, enlace = "https://morcast.mx",
+}) {
+  if (!correo) return null;
+  const fmt = (n) => new Intl.NumberFormat("es-MX", { style: "currency", currency: "MXN" }).format(Number(n) || 0);
+  const [a, m, d] = String(fechaLimite || "").split("-").map(Number);
+  const MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",
+    "septiembre", "octubre", "noviembre", "diciembre"];
+  const vence = a && m && d ? `${d} de ${MESES[m - 1]} de ${a}` : "";
+  const renglon = (etiqueta, valor, fuerte = false) => `
+      <tr><td style="padding:6px 0;font-size:14px;color:#5b6b6d">${etiqueta}</td>
+          <td style="padding:6px 0;font-size:${fuerte ? 17 : 14}px;text-align:right;${fuerte ? "font-weight:bold;color:#144C4F" : ""}">${valor}</td></tr>`;
+  return enviar({
+    from: REMITENTE,
+    to: [correo],
+    reply_to: RESPONDER_A,
+    subject: `Tienes un pago de ${fmt(total)} — Morcast del Norte`,
+    html: plantilla(`
+      <h1 style="margin:0 0 16px;font-size:22px;color:#144C4F">Tienes un pago pendiente</h1>
+      <p style="margin:0 0 12px;font-size:15px;line-height:1.6">
+        ${esc(empresa || "Hola")}, generamos tu pago por el servicio de recolección.
+      </p>
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:8px 0 16px;border-top:1px solid #e3e8e7">
+        ${renglon("Concepto", esc(concepto))}
+        ${periodo ? renglon("Periodo", esc(periodo)) : ""}
+        ${Number(iva) > 0 ? renglon("Subtotal", fmt(subtotal)) + renglon("IVA (16 %)", fmt(iva)) : ""}
+        ${renglon("Total a pagar", fmt(total), true)}
+        ${vence ? renglon("Fecha límite", `<strong>${esc(vence)}</strong>`) : ""}
+        ${formaPago ? renglon("Forma de pago", esc(formaPago)) : ""}
+      </table>
+      <p style="margin:0 0 20px;font-size:15px;line-height:1.6">
+        Cuando pagues, sube tu comprobante en tu portal para que lo apliquemos.
+      </p>
+      <p style="margin:0 0 12px">
+        <a href="${esc(enlace)}/portal" style="display:inline-block;background:#144C4F;color:#ffffff;text-decoration:none;padding:12px 22px;border-radius:8px;font-size:15px;font-weight:bold">Ver mi pago</a>
+      </p>
+      <p style="margin:24px 0 0;font-size:15px">— El equipo de Morcast del Norte</p>`),
+  });
+}
+
 /* ------------------------------------------------------------------ */
 /* Registro abierto con Google                                         */
 /*                                                                     */

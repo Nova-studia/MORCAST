@@ -1,0 +1,278 @@
+/**
+ * PAGOS — el trabajo de servidor de la forma de cobro y los pagos.
+ *
+ * Todas reciben `ctx = { sb, anotar, actor: { id, correo }, deps }`:
+ *   sb      cliente de Supabase con la llave de servicio (el permiso ya lo
+ *           revisó la acción que llama; la base vuelve a cuidar el dinero).
+ *   anotar  bitácora.
+ *   deps    { hayResend, correoPagoGenerado, enviarPush, tokensDeUsuarios,
+ *             usuariosClienteDe, ahora?, log? }
+ *
+ * Regla de oro: el correo y la notificación NUNCA tumban la operación. El pago
+ * queda creado y se guarda qué no salió (aviso_error) para "Reenviar aviso".
+ *
+ * Sin imports de Next ni de Supabase, para poder probarlo con piezas falsas.
+ */
+import {
+  hoyEnReynosa, formaVigente, periodoPorDefecto, proponerPago, validarPago, estadoDePago,
+  resumenAbonos, traslapa, mensajePushPago, periodoLegible, sumarDias, FORMAS_PAGO,
+} from "./cobro.mjs";
+
+export const COLUMNAS_PAGO = "id, folio, cliente_id, tipo, concepto, monto, subtotal, iva, estado, pago_estado, "
+  + "fecha_limite, periodo_desde, periodo_hasta, detalle, pagado_en, pagado_por, cancelado_motivo, "
+  + "enviado_por, clave_envio, avisado_en, aviso_error, creado";
+
+const SIN_AVISO = "No se avisó: el cliente no tiene correo ni app.";
+
+const hoyDe = (deps) => hoyEnReynosa(deps.ahora ? deps.ahora() : new Date());
+const ahoraIso = (deps) => (deps.ahora ? deps.ahora() : new Date()).toISOString();
+
+async function leerCliente(sb, clienteId) {
+  const { data, error } = await sb.from("clientes")
+    .select("id, folio, empresa, correo, requiere_factura, dias_credito")
+    .eq("id", clienteId).maybeSingle();
+  if (error) throw new Error(error.message);
+  return data;
+}
+
+async function leerPago(sb, { clienteId, pagoId }) {
+  const { data, error } = await sb.from("movimientos_saldo").select(COLUMNAS_PAGO)
+    .eq("id", pagoId).eq("cliente_id", clienteId).eq("tipo", "cargo").maybeSingle();
+  if (error) throw new Error(error.message);
+  return data?.pago_estado ? data : null;
+}
+
+async function abonosLigados(sb, { clienteId, pagoId }) {
+  let q = sb.from("movimientos_saldo").select("id, pago_id, estado, monto")
+    .eq("cliente_id", clienteId).eq("tipo", "abono");
+  q = pagoId ? q.eq("pago_id", pagoId) : q.not("pago_id", "is", null);
+  const { data, error } = await q;
+  if (error) throw new Error(error.message);
+  return data || [];
+}
+
+async function formasDe(sb, clienteId) {
+  const { data, error } = await sb.from("formas_cobro")
+    .select("id, cliente_id, modalidad, monto, recolecciones_semana, forma_pago, nota, vale_desde, creado, creado_por, creador:perfiles(nombre)")
+    .eq("cliente_id", clienteId).order("vale_desde", { ascending: false });
+  if (error) throw new Error(error.message);
+  return data || [];
+}
+
+async function pagosDe(sb, clienteId) {
+  const { data, error } = await sb.from("movimientos_saldo").select(COLUMNAS_PAGO)
+    .eq("cliente_id", clienteId).eq("tipo", "cargo").not("pago_estado", "is", null)
+    .order("creado", { ascending: false });
+  if (error) throw new Error(error.message);
+  return data || [];
+}
+
+const ORDEN = { vencido: 0, pendiente: 0, pagado: 1, cancelado: 1 };
+
+/** Pendientes y vencidos primero (el que vence antes arriba); luego lo demás, lo más nuevo arriba. */
+function ordenar(pagos) {
+  return [...pagos].sort((a, b) => {
+    const d = (ORDEN[a.estado] ?? 1) - (ORDEN[b.estado] ?? 1);
+    if (d) return d;
+    if (ORDEN[a.estado] === 0) return String(a.fecha_limite).localeCompare(String(b.fecha_limite));
+    return String(b.creado).localeCompare(String(a.creado));
+  });
+}
+
+export async function cobroDeClienteCon({ sb, deps }, { clienteId }) {
+  try {
+    const hoy = hoyDe(deps);
+    const [formas, pagos, abonos] = await Promise.all([
+      formasDe(sb, clienteId), pagosDe(sb, clienteId), abonosLigados(sb, { clienteId }),
+    ]);
+    const vigente = formaVigente(formas, deps.ahora ? deps.ahora() : new Date());
+    const lista = pagos.map((p) => ({ ...p, estado_pago: p.pago_estado, estado: estadoDePago(p, hoy), ...resumenAbonos(p, abonos) }));
+    return { ok: true, formas, vigente, pagos: ordenar(lista), hoy };
+  } catch (e) {
+    (deps.log || console).error("[pagos] cobroDeCliente:", e?.message || e);
+    return { ok: false, motivo: "No se pudo leer la forma de cobro. Intenta de nuevo." };
+  }
+}
+
+export async function prepararPagoCon({ sb, deps }, { clienteId }) {
+  try {
+    const hoy = hoyDe(deps);
+    const cliente = await leerCliente(sb, clienteId);
+    if (!cliente) return { ok: false, motivo: "No encontramos ese cliente." };
+    const [formas, pagos] = await Promise.all([formasDe(sb, clienteId), pagosDe(sb, clienteId)]);
+    const forma = formaVigente(formas, deps.ahora ? deps.ahora() : new Date());
+    const vivos = pagos.filter((p) => p.pago_estado !== "cancelado" && p.periodo_hasta);
+    const ultimoHasta = vivos.map((p) => p.periodo_hasta).sort().at(-1) || null;
+    const periodo = periodoPorDefecto({ modalidad: forma?.modalidad || "por-recoleccion", ultimoHasta, hoy });
+    // fecha_pedida puede ser anterior al periodo si se confirmó después: se
+    // trae un margen y cobro.mjs decide con la fecha confirmada.
+    const { data: solicitudes, error } = await sb.from("solicitudes_recoleccion")
+      .select("folio, estado, fecha_pedida, fecha_confirmada")
+      .eq("cliente_id", clienteId).eq("estado", "completada")
+      .gte("fecha_pedida", sumarDias(periodo.desde, -60)).lte("fecha_pedida", periodo.hasta);
+    if (error) throw new Error(error.message);
+    const propuesta = proponerPago({
+      forma, requiereFactura: Boolean(cliente.requiere_factura), diasCredito: cliente.dias_credito,
+      periodo, solicitudes: solicitudes || [], hoy,
+    });
+    return {
+      ok: true, propuesta, periodo, hoy, forma,
+      traslape: traslapa(periodo, pagos),
+      pagos: pagos.map((p) => ({ id: p.id, folio: p.folio, periodo_desde: p.periodo_desde, periodo_hasta: p.periodo_hasta, pago_estado: p.pago_estado })),
+      cliente: { requiere_factura: Boolean(cliente.requiere_factura), dias_credito: Number(cliente.dias_credito) || 0 },
+    };
+  } catch (e) {
+    (deps.log || console).error("[pagos] preparar:", e?.message || e);
+    return { ok: false, motivo: "No se pudo calcular el pago. Intenta de nuevo." };
+  }
+}
+
+/** Correo + notificación. Nunca lanza: devuelve qué salió y lo guarda en el pago. */
+async function avisar({ sb, deps }, cliente, pago, { forma } = {}) {
+  const log = deps.log || console;
+  const motivos = [];
+  let correo = false;
+  let push = 0;
+  let tokens = [];
+  if (cliente.correo) {
+    if (deps.hayResend()) {
+      try {
+        await deps.correoPagoGenerado({
+          correo: cliente.correo, empresa: cliente.empresa, concepto: pago.concepto,
+          periodo: periodoLegible(pago.periodo_desde, pago.periodo_hasta),
+          subtotal: Number(pago.subtotal), iva: Number(pago.iva), total: Number(pago.monto),
+          fechaLimite: pago.fecha_limite, formaPago: forma ? FORMAS_PAGO[forma.forma_pago] : null,
+          enlace: "https://morcast.mx",
+        });
+        correo = true;
+      } catch (e) {
+        log.error("[pagos] correo:", e?.message || e);
+        motivos.push("el correo no salió");
+      }
+    } else {
+      motivos.push("el correo no está configurado");
+    }
+  }
+  try {
+    const usuarios = await deps.usuariosClienteDe(sb, [cliente.id], { log });
+    tokens = await deps.tokensDeUsuarios(sb, usuarios || [], { log });
+    if (tokens.length) {
+      const r = await deps.enviarPush(tokens, mensajePushPago({ id: pago.id, total: pago.monto, fechaLimite: pago.fecha_limite }), { sb, log });
+      push = r?.enviadas || 0;
+      if (!push) motivos.push("la notificación no llegó a ningún teléfono");
+    }
+  } catch (e) {
+    log.error("[pagos] push:", e?.message || e);
+    motivos.push("la notificación no salió");
+  }
+
+  let aviso_error = null;
+  if (!cliente.correo && !tokens.length) aviso_error = SIN_AVISO;
+  else if (!correo && !push) aviso_error = `No se avisó: ${motivos.join("; ")}.`;
+  else if (motivos.length) aviso_error = `Aviso parcial: ${motivos.join("; ")}.`;
+  const cambios = { aviso_error };
+  if (correo || push) cambios.avisado_en = ahoraIso(deps);
+  try {
+    const { error } = await sb.from("movimientos_saldo").update(cambios).eq("id", pago.id);
+    if (error) throw new Error(error.message);
+  } catch (e) {
+    log.error("[pagos] no se guardó el aviso:", e?.message || e);
+  }
+  return { correo, push, ...(aviso_error ? { error: aviso_error } : {}) };
+}
+
+export async function generarPagoCon(ctx, { clienteId, entrada }) {
+  const { sb, anotar, actor, deps } = ctx;
+  const log = deps.log || console;
+  try {
+    const cliente = await leerCliente(sb, clienteId);
+    if (!cliente) return { ok: false, motivo: "No encontramos ese cliente." };
+    const v = validarPago(entrada, { requiereFactura: Boolean(cliente.requiere_factura), hoy: hoyDe(deps) });
+    if (!v.ok) return v;
+    const fila = {
+      cliente_id: clienteId, tipo: "cargo", estado: "aplicada", pago_estado: "pendiente",
+      ...v.limpio, enviado_por: actor.id,
+    };
+    const { data: pago, error } = await sb.from("movimientos_saldo").insert(fila).select(COLUMNAS_PAGO).single();
+    if (error) {
+      if (/clave_envio/.test(error.message)) {
+        const { data: ya } = await sb.from("movimientos_saldo").select(COLUMNAS_PAGO)
+          .eq("clave_envio", v.limpio.clave_envio).eq("cliente_id", clienteId).maybeSingle();
+        if (ya) return { ok: true, pago: ya, yaEstaba: true };
+      }
+      throw new Error(error.message);
+    }
+    await anotar({
+      accion: "pago_generado", tabla: "movimientos_saldo", registroId: pago.id,
+      detalle: { cliente: cliente.folio, total: pago.monto, fecha_limite: pago.fecha_limite },
+    });
+    const formas = await formasDe(sb, clienteId).catch(() => []);
+    const avisos = await avisar(ctx, cliente, pago, { forma: formaVigente(formas) });
+    return { ok: true, pago, avisos };
+  } catch (e) {
+    log.error("[pagos] generar:", e?.message || e);
+    return { ok: false, motivo: "No se pudo generar el pago. Intenta de nuevo." };
+  }
+}
+
+export async function reenviarAvisoPagoCon(ctx, { clienteId, pagoId }) {
+  const { sb, anotar, deps } = ctx;
+  try {
+    const pago = await leerPago(sb, { clienteId, pagoId });
+    if (!pago) return { ok: false, motivo: "No encontramos ese pago." };
+    if (pago.pago_estado !== "pendiente") return { ok: false, motivo: "Ese pago ya no está pendiente." };
+    const cliente = await leerCliente(sb, clienteId);
+    if (!cliente) return { ok: false, motivo: "No encontramos ese cliente." };
+    const formas = await formasDe(sb, clienteId).catch(() => []);
+    const avisos = await avisar(ctx, cliente, pago, { forma: formaVigente(formas) });
+    await anotar({ accion: "pago_reenviado", tabla: "movimientos_saldo", registroId: pago.id, detalle: { avisos } });
+    return { ok: true, avisos };
+  } catch (e) {
+    (deps.log || console).error("[pagos] reenviar:", e?.message || e);
+    return { ok: false, motivo: "No se pudo reenviar el aviso. Intenta de nuevo." };
+  }
+}
+
+export async function marcarPagadoCon({ sb, anotar, actor, deps }, { clienteId, pagoId, nota }) {
+  try {
+    const pago = await leerPago(sb, { clienteId, pagoId });
+    if (!pago) return { ok: false, motivo: "No encontramos ese pago." };
+    if (pago.pago_estado === "pagado") return { ok: true, yaEstaba: true };
+    if (pago.pago_estado !== "pendiente") return { ok: false, motivo: "Un pago cancelado no se marca como pagado." };
+    const { falta } = resumenAbonos(pago, await abonosLigados(sb, { clienteId, pagoId }));
+    if (!(falta > 0)) return { ok: true, yaEstaba: true };
+    const n = String(nota ?? "").trim().slice(0, 300);
+    const { error } = await sb.from("movimientos_saldo").insert({
+      cliente_id: clienteId, tipo: "abono", estado: "aplicada", monto: falta, pago_id: pagoId,
+      concepto: n ? `Pago registrado por la oficina · ${n}` : "Pago registrado por la oficina",
+      verificado_por: actor.id,
+    });
+    if (error) throw new Error(error.message);
+    await anotar({ accion: "pago_marcado", tabla: "movimientos_saldo", registroId: pagoId, detalle: { monto: falta, nota: n || null } });
+    return { ok: true };
+  } catch (e) {
+    (deps.log || console).error("[pagos] marcar pagado:", e?.message || e);
+    return { ok: false, motivo: "No se pudo marcar como pagado. Intenta de nuevo." };
+  }
+}
+
+export async function cancelarPagoCon({ sb, anotar, deps }, { clienteId, pagoId, motivo }) {
+  const m = String(motivo ?? "").trim();
+  if (m.length < 3) return { ok: false, motivo: "Escribe por qué se cancela." };
+  try {
+    const pago = await leerPago(sb, { clienteId, pagoId });
+    if (!pago) return { ok: false, motivo: "No encontramos ese pago." };
+    if (pago.pago_estado !== "pendiente") return { ok: false, motivo: "Solo se cancela un pago pendiente." };
+    const { abonado } = resumenAbonos(pago, await abonosLigados(sb, { clienteId, pagoId }));
+    if (abonado > 0) return { ok: false, motivo: "Este pago ya tiene pagos aplicados: no se puede cancelar." };
+    const { error } = await sb.from("movimientos_saldo")
+      .update({ pago_estado: "cancelado", cancelado_motivo: m.slice(0, 300) })
+      .eq("id", pagoId).eq("pago_estado", "pendiente");
+    if (error) throw new Error(error.message);
+    await anotar({ accion: "pago_cancelado", tabla: "movimientos_saldo", registroId: pagoId, detalle: { motivo: m } });
+    return { ok: true };
+  } catch (e) {
+    (deps.log || console).error("[pagos] cancelar:", e?.message || e);
+    return { ok: false, motivo: "No se pudo cancelar el pago. Intenta de nuevo." };
+  }
+}
