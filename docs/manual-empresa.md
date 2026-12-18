@@ -431,9 +431,13 @@ que llegue por el formulario del sitio.
 Arriba de la lista puedes **buscar** por empresa, folio, contacto o correo, y filtrar por
 estado (activos, pendientes por información, suspendidos, dados de baja).
 
+Cada renglón tiene un botón **Editar**: abre la ficha del cliente ya lista para cambiar su
+correo, teléfono y demás datos. Si un cliente tiene un pago vencido, sale con la pastilla
+roja **Pago vencido**.
+
 ### La ficha del cliente
 
-Toca el **nombre de la empresa** para abrir su ficha. Ahí está todo de ese cliente:
+Toca el **nombre de la empresa** (o **Editar**) para abrir su ficha. Ahí está todo de ese cliente:
 
 - **Datos:** con **Editar** cambias empresa, contacto, correo, teléfono, RFC, plan, crédito
   y nota interna. Si le faltaba un dato y se lo pones, pasa solo de "Pendiente por
@@ -444,7 +448,61 @@ Toca el **nombre de la empresa** para abrir su ficha. Ahí está todo de ese cli
 - **Usuarios con acceso:** quién entra al portal o a la app, con su correo y último acceso.
   **Reenviar acceso** le manda otro enlace para crear contraseña; **Quitar acceso** lo
   deja sin entrar (sin tocar a los demás usuarios de esa empresa).
+- **Forma de cobro** y **Pagos** (ver abajo).
 - **Últimas recolecciones y movimientos.**
+
+### Forma de cobro: cuánto y cómo se le cobra a cada cliente
+
+Cada cliente tiene su propio precio. En la ficha, en **Forma de cobro**, dale a **Editar** y
+captura:
+
+| Campo | Qué es |
+|---|---|
+| **Cómo se le cobra** | **Por recolección** (se cobra cada visita hecha), **Semanal**, **Quincenal** o **Mensual** (un monto fijo). |
+| **Monto** | Sin IVA. Si el cliente **requiere factura**, el sistema le suma el 16 % al generar el pago. |
+| **Recolecciones por semana** | Cuántas le hacen. 0 = "cuando las pida". |
+| **Forma de pago** | Transferencia, efectivo o cualquiera. |
+| **Plazo para pagar** | Los días de crédito; de ahí sale la fecha límite (si es 0, una semana). |
+| **Factura** | Sí o no. |
+| **Nota interna** | Solo la ve la oficina; el cliente no. |
+
+Cada cambio queda guardado con quién lo hizo y desde cuándo vale (**Historial**). Capturarla
+la puede hacer quien tiene el permiso de **Precios**.
+
+El cliente ve su forma de cobro (sin la nota) en **Mi cuenta → Cómo se te cobra**.
+
+### Generar un pago
+
+En la ficha, en **Pagos**, dale a **Generar pago**. El sistema propone:
+
+- **Periodo:** desde el día siguiente al último pago hasta hoy.
+- **Monto:** por recolección = monto × recolecciones **completadas** en el periodo; fijo = el
+  monto (puedes poner varios periodos), más IVA si factura.
+- **Fecha límite:** hoy más su plazo.
+
+Puedes corregir el concepto, el periodo, el monto y la fecha. Si el periodo choca con otro
+pago, sale un aviso amarillo (no se bloquea). Al dar **Mandar pago**:
+
+- al cliente le llega un **correo** y una **notificación** en la app con el monto y la fecha
+  límite;
+- en su portal y su app le sale **"Tienes un pago pendiente"** con el botón **Pagar**.
+
+Si el correo o la notificación no salieron (el cliente no tiene correo ni app), el pago lo
+dice en rojo; corrige el correo en **Datos** y dale a **Reenviar aviso**.
+
+### Seguir un pago
+
+Cada pago sale como **Pendiente**, **Vencido** (pasó la fecha límite), **Pagado** o
+**Cancelado**.
+
+- **Cuando el cliente paga por transferencia:** sube su comprobante eligiendo ese pago. Al
+  aplicarlo en **Saldos de clientes**, el pago queda **Pagado solo**. Si pagó menos, sigue
+  pendiente y dice "faltan $X"; lo que pague de más queda como saldo a favor.
+- **Si pagó en efectivo:** **Marcar pagado**.
+- **Si lo mandaste por error:** **Cancelar** con un motivo. Los pagos nunca se borran.
+
+**Marcar pagado** y **Cancelar** solo los puede hacer quien tiene el permiso de **Precios**
+(igual que aplicar saldos). Generar y reenviar avisos, cualquiera con acceso a Clientes.
 
 ### Suspender, dar de baja, reactivar y eliminar
 
@@ -464,7 +522,8 @@ Suspender y dar de baja piden un **motivo**, que queda en la Bitácora con quié
 Aquí se verifica que **el dinero sí llegó** antes de abonarlo a la cuenta del cliente.
 
 El cliente sube su comprobante de pago desde su portal, y aquí aparece pendiente de
-revisión.
+revisión. Si al subirlo eligió **a qué pago corresponde**, al aplicarlo ese pago queda
+**Pagado** solo.
 
 ### Quién puede aplicar un saldo
 
@@ -782,6 +841,13 @@ aparece en el panel.
   - Si te pide cambiar una ya confirmada, la mueves tú desde Recolecciones.
 - **Contactarte:** en Inicio, en Mi cuenta y en sus recolecciones atrasadas tiene botones
   de WhatsApp, teléfono y correo.
+- **Pagar un pago (desde el 18-dic-2026):** en Inicio le sale **"Tienes un pago pendiente"**
+  con el monto y la fecha límite. **Pagar** lo lleva a Agregar saldo con ese pago elegido y
+  el monto que falta ya escrito; transfiere y sube su comprobante. En la app, tocar la
+  notificación del pago lo lleva directo ahí.
+- **Ver su saldo:** su saldo y lo que debe ya se ven aunque el sistema siga "en
+  preparación". Lo único que sigue en preparación es el **cotizador** con la lista general
+  de precios.
 
 ### Cotización/Alta
 
