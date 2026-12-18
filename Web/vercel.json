@@ -1,5 +1,12 @@
 {
   "crons": [
-    { "path": "/api/tareas/purgar-empleo", "schedule": "0 9 * * *" }
+    {
+      "path": "/api/tareas/purgar-empleo",
+      "schedule": "0 9 * * *"
+    },
+    {
+      "path": "/api/tareas/borradores-pago",
+      "schedule": "0 12 * * *"
+    }
   ]
 }

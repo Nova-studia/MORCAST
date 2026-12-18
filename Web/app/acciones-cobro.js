@@ -10,6 +10,7 @@ import { puede } from "@/lib/permisos.mjs";
 import { cambiarFactura } from "@/lib/precios-servidor";
 import { editarClienteCon } from "@/lib/clientes-servidor";
 import * as P from "@/lib/pagos-servidor.mjs";
+import * as B from "@/lib/borradores-servidor.mjs";
 
 /**
  * PUERTAS DE LA FORMA DE COBRO Y LOS PAGOS (18-dic-2026).
@@ -71,10 +72,10 @@ export async function guardarFormaCobroAccion({ clienteId, forma, requiereFactur
   );
 }
 
-export async function prepararPagoAccion(clienteId) {
+export async function prepararPagoAccion(clienteId, borradorId = null) {
   const { quien, error } = await puerta("clientes");
   if (error) return { ok: false, motivo: error };
-  return P.prepararPagoCon(contexto(quien), { clienteId });
+  return P.prepararPagoCon(contexto(quien), { clienteId, borradorId });
 }
 
 export async function generarPagoAccion({ clienteId, entrada }) {
@@ -99,4 +100,25 @@ export async function cancelarPagoAccion({ clienteId, pagoId, motivo }) {
   const { quien, error } = await puerta("precios");
   if (error) return { ok: false, motivo: error };
   return P.cancelarPagoCon(contexto(quien), { clienteId, pagoId, motivo });
+}
+
+// ---------------------------------------------- pagos automáticos (db/036)
+// Aprobar = "Generar pago" con el borrador: misma puerta (Clientes).
+
+export async function listarBorradoresAccion({ clienteId } = {}) {
+  const { quien, error } = await puerta("clientes");
+  if (error) return { ok: false, motivo: error, sinPermiso: true };
+  return B.listarBorradoresCon(contexto(quien), { clienteId });
+}
+
+export async function aprobarBorradorAccion({ borradorId, entrada }) {
+  const { quien, error } = await puerta("clientes");
+  if (error) return { ok: false, motivo: error };
+  return B.aprobarBorradorCon(contexto(quien), { borradorId, entrada });
+}
+
+export async function descartarBorradorAccion({ borradorId, motivo }) {
+  const { quien, error } = await puerta("clientes");
+  if (error) return { ok: false, motivo: error };
+  return B.descartarBorradorCon(contexto(quien), { borradorId, motivo });
 }
