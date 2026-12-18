@@ -1020,6 +1020,67 @@ const bFC = (await db.query(`select count(*)::int n from public.bitacora where t
 igual("capturar forma de cobro queda en la bitácora", bFC > 0, true);
 }
 
+console.log("\n29 · 036: pagos automáticos en borrador");
+{
+const BOR = `insert into public.borradores_pago (cliente_id, periodo_desde, periodo_hasta, modalidad, subtotal, iva, monto, recolecciones)
+             values ($1, $2, $3, 'mensual', 1000, 160, 1160, 8) returning id`;
+const { rows: [b1] } = await db.query(BOR, [cli1.id, "2026-11-01", "2026-11-30"]);
+const { rows: [b2] } = await db.query(BOR, [cli1.id, "2026-10-01", "2026-10-31"]);
+const { rows: [b3] } = await db.query(BOR, [cli1.id, "2026-09-01", "2026-09-30"]);
+await debePasar("el dueño lee los borradores", "dueno", `select * from public.borradores_pago where id = $1`, [b1.id], 1);
+await debePasar("un admin con sección clientes también", "admin", `select * from public.borradores_pago where id = $1`, [b1.id], 1);
+await debeFallar("el cliente NO los ve", "cliente", `select * from public.borradores_pago`);
+await debeFallar("la otra empresa NO", "otro", `select * from public.borradores_pago`);
+await debeFallar("anónimo NO", "anon", `select * from public.borradores_pago`);
+await debeFallar("nadie con sesión arma un borrador (solo la tarea)", "dueno",
+  `insert into public.borradores_pago (cliente_id, periodo_desde, periodo_hasta, modalidad, subtotal, iva, monto)
+   values ($1, '2026-08-01', '2026-08-31', 'mensual', 1, 0, 1)`, [cli1.id]);
+try {
+  await db.query(BOR, [cli1.id, "2026-11-01", "2026-11-30"]);
+  fallas++; console.log("  ✖ entró dos veces el borrador del mismo periodo");
+} catch (e) { console.log("  ✓ el mismo periodo no se arma dos veces →", e.message.slice(0, 70)); }
+await debeFallar("NADIE cambia el monto de un borrador (ni el dueño)", "dueno",
+  `update public.borradores_pago set monto = 1 where id = $1`, [b1.id]);
+await debeFallar("descartar sin motivo NO", "dueno",
+  `update public.borradores_pago set estado = 'descartado' where id = $1`, [b1.id]);
+await debeFallar("con 'Solo rutas' NO lo descarta", "adminRutas",
+  `update public.borradores_pago set estado = 'descartado', motivo = 'x' where id = $1`, [b1.id]);
+await debePasar("un admin lo descarta con motivo", "admin",
+  `update public.borradores_pago set estado = 'descartado', motivo = 'ya se cobró aparte' where id = $1`, [b1.id], 1);
+const { rows: [d1] } = await db.query(`select resuelto_por, resuelto_en from public.borradores_pago where id = $1`, [b1.id]);
+igual("el descarte firma quién y cuándo", `${d1.resuelto_por === U.admin}/${d1.resuelto_en !== null}`, "true/true");
+await debeFallar("un descartado NO revive", "dueno",
+  `update public.borradores_pago set estado = 'por-aprobar' where id = $1`, [b1.id]);
+await debeFallar("aprobar sin pago NO", "dueno",
+  `update public.borradores_pago set estado = 'aprobado' where id = $1`, [b2.id]);
+const PAGO2 = `insert into public.movimientos_saldo (cliente_id, tipo, concepto, monto, estado, pago_estado, subtotal, iva,
+                 fecha_limite, periodo_desde, periodo_hasta, clave_envio, enviado_por)
+               values ($1, 'cargo', 'Servicio', 1160, 'aplicada', 'pendiente', 1000, 160,
+                 current_date + 7, '2026-10-01', '2026-10-31', gen_random_uuid(), $2) returning id`;
+const { rows: [ajeno] } = await db.query(PAGO2, [cli2.id, U.dueno]);
+await debeFallar("aprobar con el pago de OTRA empresa NO", "dueno",
+  `update public.borradores_pago set estado = 'aprobado', pago_id = $2 where id = $1`, [b2.id, ajeno.id]);
+const { rows: [suyo] } = await db.query(PAGO2, [cli1.id, U.dueno]);
+await debePasar("aprobar con su pago SÍ", "dueno",
+  `update public.borradores_pago set estado = 'aprobado', pago_id = $2 where id = $1`, [b2.id, suyo.id], 1);
+await debeFallar("un aprobado ya no se descarta", "dueno",
+  `update public.borradores_pago set estado = 'descartado', motivo = 'x' where id = $1`, [b2.id]);
+await debeFallar("NADIE borra un borrador", "dueno", `delete from public.borradores_pago where id = $1`, [b3.id]);
+try {
+  await db.query(`insert into public.borradores_pago (cliente_id, periodo_desde, periodo_hasta, modalidad, subtotal, iva, monto, estado, motivo)
+                  values ($1, '2026-07-01', '2026-07-31', 'por-recoleccion', 0, 0, 0, 'descartado', 'Sin recolecciones en el periodo')`, [cli1.id]);
+  console.log("  ✓ la tarea guarda ya descartado un periodo sin recolecciones");
+} catch (e) { fallas++; console.log("  ✖ la tarea no pudo guardar un descartado →", e.message); }
+await debePasar("el dueño prende el cobro automático", "dueno",
+  `insert into public.formas_cobro (cliente_id, modalidad, monto, automatico, creado_por) values ($1, 'mensual', 1000, true, $2)`,
+  [cli2.id, U.dueno], 1);
+const { rows: [{ automatico: auto0 }] } = await db.query(
+  `insert into public.formas_cobro (cliente_id, modalidad, monto) values ($1, 'mensual', 5) returning automatico`, [cli2.id]);
+igual("sin decir nada, el cobro automático nace apagado", auto0, false);
+const bB = (await db.query(`select count(*)::int n from public.bitacora where tabla = 'borradores_pago'`)).rows[0].n;
+igual("aprobar y descartar quedan en la bitácora", bB >= 2, true);
+}
+
 try {
   await db.exec(fs.readFileSync(path.join(WEB, "db", "022-candados-de-seguridad.sql"), "utf8"));
   await db.exec(fs.readFileSync(path.join(WEB, "db", "023-operacion-ampliada.sql"), "utf8"));
@@ -1034,7 +1095,8 @@ try {
   await db.exec(fs.readFileSync(path.join(WEB, "db", "032-personal-gafetes.sql"), "utf8"));
   await db.exec(fs.readFileSync(path.join(WEB, "db", "033-entrar-con-gafete.sql"), "utf8"));
   await db.exec(fs.readFileSync(path.join(WEB, "db", "035-forma-de-cobro.sql"), "utf8"));
-  console.log("✓ 022 a 033 y 035 corren dos veces sin romperse");
+  await db.exec(fs.readFileSync(path.join(WEB, "db", "036-pagos-automaticos.sql"), "utf8"));
+  console.log("✓ 022 a 033, 035 y 036 corren dos veces sin romperse");
 } catch (e) { fallas++; console.log("✖ 022 a 033 no son idempotentes:", e.message); }
 const { rows: [{ n: nTodoOtraVez }] } = await db.query(
   `select count(*)::int n from pg_policies where cmd = 'ALL' and qual like '%es_personal()%'`);
