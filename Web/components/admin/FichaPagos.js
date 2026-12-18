@@ -5,7 +5,7 @@ import { Receipt, PaperPlaneTilt, ArrowClockwise, CheckCircle, XCircle, WarningC
 import {
   prepararPagoAccion, generarPagoAccion, reenviarAvisoPagoAccion, marcarPagadoAccion, cancelarPagoAccion,
 } from "@/app/acciones-cobro";
-import { totalesDe, dinero, fechaLarga, periodoLegible, traslapa, MODALIDADES_COBRO } from "@/lib/cobro.mjs";
+import { totalesDe, dinero, fechaLarga, periodoLegible, traslapa, MODALIDADES_COBRO, fechaDeInstante, montoPorPeriodos } from "@/lib/cobro.mjs";
 import { leerMonto } from "@/lib/precios.mjs";
 
 /**
@@ -74,15 +74,19 @@ export default function FichaPagos({ cliente, cobro, puedeCobrar, onCambio }) {
   const cruce = form && prep ? traslapa({ desde: form.desde, hasta: form.hasta }, prep.pagos) : null;
 
   const cambiarPeriodos = (n) => {
-    const veces = Math.max(1, Math.min(12, Number(n) || 1));
-    setForm({ ...form, periodos: n, subtotal: String(Number(prep.forma.monto) * veces) });
+    // redondeado: $1,250.10 × 3 daba "3750.2999999999997" y el botón se trababa.
+    setForm({ ...form, periodos: n, subtotal: String(montoPorPeriodos(prep.forma.monto, n)) });
   };
 
   const mandar = async () => {
     if (enviando.current) return;
     enviando.current = true;
     setOcupado(true); setError(""); setAviso("");
-    const r = await generarPagoAccion({
+    // Si la red se cae la acción lanza: sin esto el botón se quedaba en
+    // "Mandando…". Reintentar es seguro: la misma clave_envio no duplica.
+    let r;
+    try {
+      r = await generarPagoAccion({
       clienteId: cliente.id,
       entrada: {
         concepto: form.concepto, subtotal: form.subtotal,
@@ -92,12 +96,16 @@ export default function FichaPagos({ cliente, cobro, puedeCobrar, onCambio }) {
           modalidad: prep.forma?.modalidad || "manual",
           unitario: prep.propuesta.unitario, recolecciones: prep.propuesta.cantidad,
           folios: prep.propuesta.folios, esperadas: prep.propuesta.esperadas,
-          periodos: fija ? Number(form.periodos) || 1 : undefined,
+          periodos: fija ? Math.min(12, Math.max(1, Math.trunc(Number(form.periodos)) || 1)) : undefined,
         },
       },
-    });
-    setOcupado(false);
-    enviando.current = false;
+      });
+    } catch {
+      r = { ok: false, motivo: "No hubo respuesta del servidor. Revisa tu conexión y vuelve a darle: no se duplica." };
+    } finally {
+      setOcupado(false);
+      enviando.current = false;
+    }
     if (!r.ok) { setError(r.motivo || "No se mandó el pago."); return; }
     setForm(null); setPrep(null);
     setAviso(r.yaEstaba ? "Ese pago ya se había mandado." : textoAvisos(r.avisos));
@@ -106,8 +114,14 @@ export default function FichaPagos({ cliente, cobro, puedeCobrar, onCambio }) {
 
   const correr = async (promesa, ok) => {
     setOcupado(true); setError(""); setAviso("");
-    const r = await promesa;
-    setOcupado(false);
+    let r;
+    try {
+      r = await promesa;
+    } catch {
+      r = { ok: false, motivo: "No hubo respuesta del servidor. Revisa tu conexión e intenta de nuevo." };
+    } finally {
+      setOcupado(false);
+    }
     if (!r.ok) { setError(r.motivo || "No se pudo."); return false; }
     setAviso(typeof ok === "function" ? ok(r) : ok);
     onCambio?.();
@@ -211,11 +225,18 @@ export default function FichaPagos({ cliente, cobro, puedeCobrar, onCambio }) {
               <div style={{ color: "var(--mc-gris)", fontSize: "0.82rem" }}>
                 {p.periodo_desde ? `Periodo: ${periodoLegible(p.periodo_desde, p.periodo_hasta)} · ` : ""}
                 {p.estado === "vencido" ? "Venció el " : "Fecha límite: "}{fechaLarga(p.fecha_limite)}
-                {p.estado === "pagado" && p.pagado_en ? ` · pagado el ${fechaLarga(String(p.pagado_en).slice(0, 10))}` : ""}
+                {p.estado === "pagado" && p.pagado_en ? ` · pagado el ${fechaLarga(fechaDeInstante(p.pagado_en))}` : ""}
                 {p.estado === "cancelado" && p.cancelado_motivo ? ` · motivo: ${p.cancelado_motivo}` : ""}
               </div>
               {vivo && p.abonado > 0 && (
                 <div style={{ fontSize: "0.85rem" }}>Abonado {dinero(p.abonado)} · faltan <strong>{dinero(p.falta)}</strong></div>
+              )}
+              {vivo && p.cubiertoConSaldo > 0 && (
+                <div style={{ fontSize: "0.85rem", color: "var(--pt-ok, inherit)" }}>
+                  {p.porPagar > 0
+                    ? <>Su saldo a favor cubre {dinero(p.cubiertoConSaldo)} · por cobrar <strong>{dinero(p.porPagar)}</strong></>
+                    : <>Ya lo cubre con su saldo a favor ({dinero(p.cubiertoConSaldo)}): dale <strong>Marcar pagado</strong>, no se le abona nada nuevo.</>}
+                </div>
               )}
               {vivo && p.aviso_error && (
                 <div style={{ color: "var(--pt-error)", fontSize: "0.82rem" }}><WarningCircle style={{ verticalAlign: "-2px" }} /> {p.aviso_error}</div>
@@ -240,10 +261,12 @@ export default function FichaPagos({ cliente, cobro, puedeCobrar, onCambio }) {
             )}
             {accion?.pago.id === p.id && (
               <div className="pt-card" style={{ flex: "1 1 100%", marginTop: "0.3rem" }}>
-                <strong>{accion.tipo === "pagado" ? `Marcar pagado (${dinero(p.falta)})` : "Cancelar este pago"}</strong>
+                <strong>{accion.tipo === "pagado" ? `Marcar pagado (${dinero(p.porPagar ?? p.falta)} nuevos)` : "Cancelar este pago"}</strong>
                 <p style={{ color: "var(--mc-gris)", fontSize: "0.85rem", margin: "0.3rem 0" }}>
                   {accion.tipo === "pagado"
-                    ? "Se registra un abono por lo que falta y el pago queda pagado. Úsalo si pagó en efectivo o ya viste su depósito."
+                    ? (p.porPagar ?? p.falta) > 0
+                      ? `Confirma que recibiste ${dinero(p.porPagar ?? p.falta)} (por ejemplo, en efectivo): se le abona eso y el pago queda pagado.${p.cubiertoConSaldo > 0 ? ` Los otros ${dinero(p.cubiertoConSaldo)} salen de su saldo a favor.` : ""} Si pagó por transferencia, mejor aplica su depósito en Saldos de clientes.`
+                      : "Su saldo a favor ya lo cubre: el pago queda pagado sin abonarle dinero nuevo."
                     : "El pago deja de contar en su saldo. No se borra: queda el registro con el motivo."}
                 </p>
                 <div className="pt-campo">
@@ -257,7 +280,8 @@ export default function FichaPagos({ cliente, cobro, puedeCobrar, onCambio }) {
                   <button className="pt-btn pt-btn-verde" disabled={ocupado || (accion.tipo === "cancelar" && accion.texto.trim().length < 3)}
                     onClick={async () => {
                       const ok = accion.tipo === "pagado"
-                        ? await correr(marcarPagadoAccion({ clienteId: cliente.id, pagoId: p.id, nota: accion.texto }), "Pago marcado como pagado.")
+                        ? await correr(marcarPagadoAccion({ clienteId: cliente.id, pagoId: p.id, nota: accion.texto }),
+                          (r) => (r.conSaldo > 0 ? `Pago marcado como pagado (${dinero(r.conSaldo)} salieron de su saldo a favor).` : "Pago marcado como pagado."))
                         : await correr(cancelarPagoAccion({ clienteId: cliente.id, pagoId: p.id, motivo: accion.texto }), "Pago cancelado.");
                       if (ok) setAccion(null);
                     }}>

@@ -17,6 +17,10 @@ import { dinero, fechaLarga as fechaLargaCobro } from "@/lib/cobro.mjs";
 import { clienteActual } from "@/lib/portal-sesion";
 import AvisoPrecios from "@/components/AvisoPrecios";
 
+// Lo que de verdad le falta: su saldo a favor ya cubre una parte o todo
+// (cruzarConSaldo, revisión final 18-dic-2026). Un pago ya cubierto no se cobra.
+const porPagarDe = (p) => Number(p.porPagar ?? p.falta) || 0;
+
 export default function AgregarSaldo() {
   const inputRef = useRef(null);
   // La referencia se prellena con el RFC de QUIEN ENTRÓ. Antes traía el del
@@ -41,7 +45,7 @@ export default function AgregarSaldo() {
     Promise.all([listarMovimientos(), miSaldo(), misPagos()]).then(([movs, saldo, ps]) => {
       setMisRecargas(movs.filter((m) => m.tipo === "abono"));
       setCuenta(saldo);
-      setPagos((ps || []).filter((p) => p.estado === "pendiente" || p.estado === "vencido"));
+      setPagos((ps || []).filter((p) => (p.estado === "pendiente" || p.estado === "vencido") && porPagarDe(p) > 0));
     });
 
   // Si viene del botón "Pagar" (?pago=<id>), se elige ese pago y se prellena lo que falta.
@@ -52,7 +56,7 @@ export default function AgregarSaldo() {
     const p = id && pagos.find((x) => x.id === id);
     if (!p) return;
     prellenado.current = true;
-    setForm((f) => ({ ...f, pagoId: p.id, monto: String(p.falta) }));
+    setForm((f) => ({ ...f, pagoId: p.id, monto: String(porPagarDe(p)) }));
   }, [pagos]);
 
   useEffect(() => {
@@ -239,12 +243,12 @@ export default function AgregarSaldo() {
                 <select id="dep-pago" className="pt-input" value={form.pagoId}
                   onChange={(e) => {
                     const p = pagos.find((x) => x.id === e.target.value);
-                    setForm({ ...form, pagoId: e.target.value, monto: p && !form.monto ? String(p.falta) : form.monto });
+                    setForm({ ...form, pagoId: e.target.value, monto: p && !form.monto ? String(porPagarDe(p)) : form.monto });
                   }}>
                   <option value="">Ninguno (saldo a favor)</option>
                   {pagos.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.concepto} · {dinero(p.falta)} · {p.estado === "vencido" ? "venció" : "vence"} el {fechaLargaCobro(p.fecha_limite, { conAnio: false })}
+                      {p.concepto} · {dinero(porPagarDe(p))} · {p.estado === "vencido" ? "venció" : "vence"} el {fechaLargaCobro(p.fecha_limite, { conAnio: false })}
                     </option>
                   ))}
                 </select>

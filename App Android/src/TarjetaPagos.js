@@ -3,6 +3,10 @@ import { Feather } from "@expo/vector-icons";
 import { T } from "./tema";
 import { dinero, fechaLarga } from "./web/cobro.mjs";
 
+// Lo que de verdad le falta: su saldo a favor ya cubre una parte o todo
+// (cruzarConSaldo, revisión final 18-dic-2026). Un pago ya cubierto no se cobra.
+const porPagarDe = (p) => Number(p.porPagar ?? p.falta) || 0;
+
 /**
  * "TIENES UN PAGO PENDIENTE" (18-dic-2026, como el Inicio del portal): los
  * pagos que la oficina le generó al cliente. Solo aparece si hay pendientes o
@@ -10,10 +14,10 @@ import { dinero, fechaLarga } from "./web/cobro.mjs";
  * misPagos() (datos-remoto.js).
  */
 export default function TarjetaPagos({ pagos, onPagar }) {
-  const vivos = (pagos || []).filter((p) => p.estado === "pendiente" || p.estado === "vencido");
+  const vivos = (pagos || []).filter((p) => (p.estado === "pendiente" || p.estado === "vencido") && porPagarDe(p) > 0);
   if (!vivos.length) return null;
   const hayVencido = vivos.some((p) => p.estado === "vencido");
-  const total = vivos.reduce((t, p) => t + (Number(p.falta) || 0), 0);
+  const total = vivos.reduce((t, p) => t + porPagarDe(p), 0);
   return (
     <View style={[s.caja, hayVencido && s.cajaVencida]}>
       <View style={s.cabeza}>
@@ -28,11 +32,11 @@ export default function TarjetaPagos({ pagos, onPagar }) {
             <Text style={s.concepto} numberOfLines={2}>{p.concepto}</Text>
             <Text style={[s.vence, p.estado === "vencido" && { color: T.error }]}>
               {p.estado === "vencido" ? `Venció el ${fechaLarga(p.fecha_limite)}` : `Vence el ${fechaLarga(p.fecha_limite)}`}
-              {p.abonado > 0 ? ` · faltan ${dinero(p.falta)}` : ""}
+              {p.abonado > 0 || p.cubiertoConSaldo > 0 ? ` · de ${dinero(p.total)}` : ""}
             </Text>
           </View>
           <View style={{ alignItems: "flex-end", gap: 6 }}>
-            <Text style={s.monto}>{dinero(p.abonado > 0 ? p.falta : p.total)}</Text>
+            <Text style={s.monto}>{dinero(porPagarDe(p))}</Text>
             <Pressable onPress={() => onPagar?.(p)} style={({ pressed }) => [s.boton, pressed && { backgroundColor: T.accionH }]}
               accessibilityRole="button" accessibilityLabel={`Pagar ${p.concepto}`}>
               <Text style={s.botonTxt}>Pagar</Text>

@@ -210,3 +210,96 @@ test("pagosParaCliente: sin cancelados, con estado, lo abonado y lo que falta; v
   assert.deepEqual({ total: r[1].total, abonado: r[1].abonado, falta: r[1].falta, estado: r[1].estado }, { total: 1160, abonado: 500, falta: 660, estado: "pendiente" });
   assert.equal(r[2].estado, "pagado");
 });
+
+/* ===== Arreglos de la revisión final (18-dic-2026) ===== */
+import {
+  cruzarConSaldo, saldoDeMovimientos, sinPagosCancelados, fechaDeInstante, montoPorPeriodos,
+} from "../lib/cobro.mjs";
+
+const pago = (id, total, fecha_limite, extra = {}) =>
+  ({ id, concepto: id, total, falta: total, abonado: 0, fecha_limite, estado: "pendiente", ...extra });
+
+test("cruzarConSaldo: un saldo a favor viejo cubre el pago (no le dice que debe)", () => {
+  // Tenía $2,000 aplicados y se le generó un pago de $1,160: saldo +840.
+  const [p] = cruzarConSaldo([pago("p1", 1160, "2026-12-10", { estado: "vencido" })], 840);
+  assert.equal(p.porPagar, 0);
+  assert.equal(p.cubiertoConSaldo, 1160);
+});
+
+test("cruzarConSaldo: un depósito sin ligar del mismo monto también lo cubre", () => {
+  const [p] = cruzarConSaldo([pago("p1", 1160, "2026-12-25")], 0);
+  assert.equal(p.porPagar, 0);
+});
+
+test("cruzarConSaldo: un cargo viejo sin pagar no se usa como saldo a favor", () => {
+  // Debe $500 viejos + el pago de $1,160: saldo −1,660 → se le cobra todo el pago.
+  const [p] = cruzarConSaldo([pago("p1", 1160, "2026-12-25")], -1660);
+  assert.equal(p.porPagar, 1160);
+  assert.equal(p.cubiertoConSaldo, 0);
+});
+
+test("cruzarConSaldo: el saldo libre cubre primero el pago que vence antes", () => {
+  // Dos pagos de $1,000 y $500 libres (saldo −1,500).
+  const r = cruzarConSaldo([pago("tarde", 1000, "2026-12-20"), pago("antes", 1000, "2026-12-10")], -1500);
+  const por = Object.fromEntries(r.map((p) => [p.id, p.porPagar]));
+  assert.deepEqual(por, { antes: 500, tarde: 1000 });
+});
+
+test("cruzarConSaldo: los pagados no se tocan", () => {
+  const [p] = cruzarConSaldo([pago("p1", 900, "2026-11-20", { estado: "pagado", falta: 0, abonado: 900 })], 300);
+  assert.equal(p.porPagar, 0);
+  assert.equal(p.cubiertoConSaldo, 0);
+});
+
+test("saldoDeMovimientos: igual que la vista saldos_clientes (sin cancelados ni por verificar)", () => {
+  assert.equal(saldoDeMovimientos([
+    { tipo: "abono", estado: "aplicada", monto: "2000" },
+    { tipo: "abono", estado: "por-verificar", monto: 999 },
+    { tipo: "cargo", estado: "aplicada", monto: 1160, pago_estado: "pendiente" },
+    { tipo: "cargo", monto: 500, pago_estado: "cancelado" },
+    { tipo: "cargo", monto: 100, pago_estado: null },
+  ]), 740);
+});
+
+test("sinPagosCancelados: quita del estado de cuenta los pagos cancelados", () => {
+  const r = sinPagosCancelados([
+    { id: 1, tipo: "cargo", pago_estado: "cancelado" },
+    { id: 2, tipo: "cargo", pago_estado: "pendiente" },
+    { id: 3, tipo: "cargo" },
+    { id: 4, tipo: "abono" },
+  ]);
+  assert.deepEqual(r.map((m) => m.id), [2, 3, 4]);
+});
+
+test("fechaDeInstante: el día de Reynosa de una hora guardada en UTC", () => {
+  assert.equal(fechaDeInstante("2026-12-19T05:30:00Z"), "2026-12-18");
+  assert.equal(fechaDeInstante("2026-12-18T18:00:00+00:00"), "2026-12-18");
+  assert.equal(fechaDeInstante(null), "");
+});
+
+test("hoyEnReynosa: aunque el motor dé otro formato, regresa AAAA-MM-DD", () => {
+  const original = Intl.DateTimeFormat;
+  try {
+    // Motor que ignora en-CA (como algunos Hermes): "12/18/2026".
+    Intl.DateTimeFormat = function () { return { format: () => "12/18/2026", formatToParts: () => { throw new RangeError("x"); } }; };
+    const hoy = hoyEnReynosa(new Date("2026-12-19T05:30:00Z"));
+    assert.match(hoy, /^\d{4}-\d{2}-\d{2}$/);
+    assert.equal(hoy, "2026-12-18");
+  } finally {
+    Intl.DateTimeFormat = original;
+  }
+});
+
+test("montoPorPeriodos: sin decimales flotantes ni periodos absurdos", () => {
+  assert.equal(montoPorPeriodos(1250.1, 3), 3750.3);
+  assert.equal(montoPorPeriodos("1250.10", 3), 3750.3);
+  assert.equal(montoPorPeriodos(1000, 0), 1000);
+  assert.equal(montoPorPeriodos(1000, 99), 12000);
+});
+
+test("cruzarConSaldo: si no se pudo leer el saldo, no cubre nada (nunca esconde un pago)", () => {
+  for (const s of [null, undefined, NaN, "x"]) {
+    const [p] = cruzarConSaldo([pago("p1", 1160, "2026-12-25")], s);
+    assert.equal(p.porPagar, 1160, String(s));
+  }
+});

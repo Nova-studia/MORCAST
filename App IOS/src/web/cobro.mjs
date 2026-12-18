@@ -42,11 +42,50 @@ export function esFecha(iso) {
   return aIso(aDate(iso)) === iso;
 }
 
-/** La fecha de hoy en Reynosa (Vercel corre en UTC). */
+/**
+ * La fecha de hoy en Reynosa (Vercel corre en UTC). Esta lógica también se
+ * copia a las apps, y hay motores (algunos Hermes) que ignoran "en-CA" y dan
+ * "12/18/2026" o no traen zonas horarias: por eso se arma con formatToParts y,
+ * si nada sirve, con la regla de horario de Matamoros (igual que EE. UU.).
+ */
 export function hoyEnReynosa(ahora = new Date()) {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Matamoros", year: "numeric", month: "2-digit", day: "2-digit",
-  }).format(ahora);
+  const opciones = { timeZone: "America/Matamoros", year: "numeric", month: "2-digit", day: "2-digit" };
+  try {
+    const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA", opciones).formatToParts(ahora).map((x) => [x.type, x.value]));
+    const iso = `${p.year}-${p.month}-${p.day}`;
+    if (esFecha(iso)) return iso;
+  } catch { /* se intenta abajo */ }
+  try {
+    const iso = new Intl.DateTimeFormat("en-CA", opciones).format(ahora);
+    if (esFecha(iso)) return iso;
+  } catch { /* se intenta abajo */ }
+  return aIso(new Date(ahora.getTime() + desfaseMatamoros(ahora) * 3_600_000));
+}
+
+/** Horas respecto a UTC en Matamoros: −5 en horario de verano (2.º domingo de marzo a 1.er domingo de noviembre, 2 a. m.), −6 el resto. */
+function desfaseMatamoros(ahora) {
+  const anio = ahora.getUTCFullYear();
+  const domingo = (mes, n) => {
+    const d = new Date(Date.UTC(anio, mes, 1));
+    return 1 + ((7 - d.getUTCDay()) % 7) + 7 * (n - 1);
+  };
+  const inicio = Date.UTC(anio, 2, domingo(2, 2), 8);   // 2 a. m. hora estándar (UTC−6)
+  const fin = Date.UTC(anio, 10, domingo(10, 1), 7);     // 2 a. m. hora de verano (UTC−5)
+  const t = ahora.getTime();
+  return t >= inicio && t < fin ? -5 : -6;
+}
+
+/** El día de Reynosa de una hora guardada en UTC (timestamptz). */
+export function fechaDeInstante(instante) {
+  if (!instante) return "";
+  const f = new Date(instante);
+  return Number.isNaN(f.getTime()) ? "" : hoyEnReynosa(f);
+}
+
+/** Monto de un pago fijo por varios periodos (1 a 12), sin decimales flotantes. */
+export function montoPorPeriodos(monto, periodos) {
+  const n = Math.min(12, Math.max(1, Math.trunc(Number(periodos)) || 1));
+  return redondear((Number(monto) || 0) * n);
 }
 
 export function sumarDias(iso, n) {
@@ -254,4 +293,49 @@ export function pagosParaCliente(filas, hoy) {
   const vivo = (p) => (p.estado === "pendiente" || p.estado === "vencido" ? 0 : 1);
   return pagos.sort((a, b) => vivo(a) - vivo(b)
     || (vivo(a) === 0 ? String(a.fecha_limite).localeCompare(String(b.fecha_limite)) : String(b.fecha_limite).localeCompare(String(a.fecha_limite))));
+}
+
+/**
+ * Saldo de cuenta corriente con las mismas reglas que la vista
+ * saldos_clientes (db/035): abonos aplicados − cargos no cancelados.
+ */
+export function saldoDeMovimientos(filas) {
+  let saldo = 0;
+  for (const m of filas || []) {
+    if (m.tipo === "abono" && m.estado === "aplicada") saldo += Number(m.monto) || 0;
+    if (m.tipo === "cargo" && m.pago_estado !== "cancelado") saldo -= Number(m.monto) || 0;
+  }
+  return redondear(saldo);
+}
+
+/**
+ * Cruza los pagos vivos con el dinero que el cliente ya tiene y no está ligado
+ * a ningún pago (un saldo a favor viejo, o un depósito que subió sin elegir
+ * pago). Ese dinero "libre" es saldo + lo que falta de los pagos vivos, y
+ * cubre primero el que vence antes. Cada pago sale con `porPagar` (lo que de
+ * verdad falta) y `cubiertoConSaldo`. Un cargo viejo sin pagar baja el saldo,
+ * así que nunca cuenta como saldo a favor.
+ */
+export function cruzarConSaldo(pagos, saldo) {
+  const vivo = (p) => p.estado === "pendiente" || p.estado === "vencido";
+  const faltaVivos = (pagos || []).filter(vivo).reduce((t, p) => t + (Number(p.falta) || 0), 0);
+  const conocido = saldo !== null && saldo !== "" && Number.isFinite(Number(saldo));
+  let libre = conocido ? Math.max(0, redondear(Number(saldo) + faltaVivos)) : 0;
+  const orden = [...(pagos || [])].filter(vivo)
+    .sort((a, b) => String(a.fecha_limite).localeCompare(String(b.fecha_limite)));
+  const cubierto = new Map();
+  for (const p of orden) {
+    const c = Math.min(libre, Number(p.falta) || 0);
+    cubierto.set(p.id, redondear(c));
+    libre = redondear(libre - c);
+  }
+  return (pagos || []).map((p) => {
+    const c = cubierto.get(p.id) || 0;
+    return { ...p, cubiertoConSaldo: c, porPagar: vivo(p) ? redondear((Number(p.falta) || 0) - c) : 0 };
+  });
+}
+
+/** El estado de cuenta sin los pagos que la oficina canceló (el saldo ya no los cuenta). */
+export function sinPagosCancelados(movimientos) {
+  return (movimientos || []).filter((m) => !(m.tipo === "cargo" && m.pago_estado === "cancelado"));
 }

@@ -11,6 +11,10 @@ import { dinero, fechaLarga as fechaPago } from "../web/cobro.mjs";
 import { haySupabase } from "../supabase";
 import { BandaSuspendido } from "../TarjetaSoporte";
 
+// Lo que de verdad le falta: su saldo a favor ya cubre una parte o todo
+// (cruzarConSaldo, revisión final 18-dic-2026). Un pago ya cubierto no se cobra.
+const porPagarDe = (p) => Number(p.porPagar ?? p.falta) || 0;
+
 export default function AgregarSaldo({ route }) {
   const [monto, setMonto] = useState("");
   const [banco, setBanco] = useState(BANCOS[0]);
@@ -44,7 +48,7 @@ export default function AgregarSaldo({ route }) {
       .then(([movs, saldo, ps]) => {
         setRecargas((movs || []).filter((m) => m.tipo === "abono"));
         setCuenta(saldo);
-        setPagos((ps || []).filter((p) => p.estado === "pendiente" || p.estado === "vencido"));
+        setPagos((ps || []).filter((p) => (p.estado === "pendiente" || p.estado === "vencido") && porPagarDe(p) > 0));
       })
       .catch(() => setRecargas([]));
 
@@ -62,7 +66,7 @@ export default function AgregarSaldo({ route }) {
     const p = pagos.find((x) => x.id === pagoPedido);
     if (!p) return;
     setPagoId(p.id);
-    setMonto(String(p.falta));
+    setMonto(String(porPagarDe(p)));
     setEnviada(false);
   }, [pagoPedido, route?.params?.recargar, pagos]);
 
@@ -207,10 +211,10 @@ export default function AgregarSaldo({ route }) {
               {[{ id: "", concepto: "Ninguno (saldo a favor)" }, ...pagos].map((p) => (
                 <Pressable key={p.id || "ninguno"} onPress={() => {
                   setPagoId(p.id);
-                  if (p.id && !monto) setMonto(String(p.falta));
+                  if (p.id && !monto) setMonto(String(porPagarDe(p)));
                 }} style={[s.chip, pagoId === p.id && s.chipOn]}>
                   <Text style={[s.chipTxt, pagoId === p.id && s.chipTxtOn]}>
-                    {p.id ? `${p.concepto} · ${dinero(p.falta)} · ${p.estado === "vencido" ? "venció" : "vence"} el ${fechaPago(p.fecha_limite, { conAnio: false })}` : p.concepto}
+                    {p.id ? `${p.concepto} · ${dinero(porPagarDe(p))} · ${p.estado === "vencido" ? "venció" : "vence"} el ${fechaPago(p.fecha_limite, { conAnio: false })}` : p.concepto}
                   </Text>
                 </Pressable>
               ))}

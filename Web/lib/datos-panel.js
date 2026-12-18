@@ -12,6 +12,7 @@ import { sinPruebasEnConsulta } from "@/lib/cuentas-prueba.mjs";
 import { idsCuentasPrueba } from "@/lib/cuentas-prueba-datos";
 import { supabaseNavegador, haySupabaseNavegador } from "@/lib/supabase-navegador";
 import { ADMIN_KPIS } from "@/lib/admin-datos";
+import { sinPagosCancelados } from "@/lib/cobro.mjs";
 
 /** Indicadores del panel de administración. */
 export async function kpisAdmin() {
@@ -120,7 +121,7 @@ export async function resumenCliente({ lanzar = false } = {}) {
     supabase.from("saldos_clientes").select("saldo, cargos, por_verificar").limit(1).maybeSingle(),
     supabase
       .from("movimientos_saldo")
-      .select("folio, fecha, concepto, tipo, monto, estado")
+      .select("folio, fecha, concepto, tipo, monto, estado, pago_estado")
       .order("fecha", { ascending: false })
       .limit(8),
     supabase.from("clientes").select("empresa, contacto, limite_credito, dias_credito").limit(1).maybeSingle(),
@@ -144,7 +145,8 @@ export async function resumenCliente({ lanzar = false } = {}) {
       limiteCredito: Number(cliente?.limite_credito ?? 0),
       diasCredito: Number(cliente?.dias_credito ?? 0),
     },
-    movimientos: (movs || []).map((m) => ({
+    // Un pago cancelado ya no cuenta en el saldo: tampoco se enseña.
+    movimientos: sinPagosCancelados(movs || []).map((m) => ({
       fecha: m.fecha,
       concepto: m.concepto,
       tipo: m.tipo,

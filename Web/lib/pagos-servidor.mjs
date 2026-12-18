@@ -16,6 +16,7 @@
 import {
   hoyEnReynosa, formaVigente, periodoPorDefecto, proponerPago, validarPago, estadoDePago,
   resumenAbonos, traslapa, mensajePushPago, periodoLegible, sumarDias, FORMAS_PAGO, validarFormaCobro,
+  pagosParaCliente, cruzarConSaldo, saldoDeMovimientos,
 } from "./cobro.mjs";
 
 export const COLUMNAS_PAGO = "id, folio, cliente_id, tipo, concepto, monto, subtotal, iva, estado, pago_estado, "
@@ -51,6 +52,15 @@ async function abonosLigados(sb, { clienteId, pagoId }) {
   return data || [];
 }
 
+/** Todos los movimientos del cliente, para el saldo y el dinero libre (mismas reglas que saldos_clientes). */
+async function movimientosDe(sb, clienteId) {
+  const { data, error } = await sb.from("movimientos_saldo")
+    .select("id, tipo, monto, estado, pago_estado, pago_id, fecha_limite, concepto")
+    .eq("cliente_id", clienteId);
+  if (error) throw new Error(error.message);
+  return data || [];
+}
+
 async function formasDe(sb, clienteId) {
   const { data, error } = await sb.from("formas_cobro")
     .select("id, cliente_id, modalidad, monto, recolecciones_semana, forma_pago, nota, vale_desde, creado, creado_por, creador:perfiles(nombre)")
@@ -82,12 +92,18 @@ function ordenar(pagos) {
 export async function cobroDeClienteCon({ sb, deps }, { clienteId }) {
   try {
     const hoy = hoyDe(deps);
-    const [formas, pagos, abonos] = await Promise.all([
-      formasDe(sb, clienteId), pagosDe(sb, clienteId), abonosLigados(sb, { clienteId }),
+    const [formas, pagos, abonos, movs] = await Promise.all([
+      formasDe(sb, clienteId), pagosDe(sb, clienteId), abonosLigados(sb, { clienteId }), movimientosDe(sb, clienteId),
     ]);
     const vigente = formaVigente(formas, deps.ahora ? deps.ahora() : new Date());
-    const lista = pagos.map((p) => ({ ...p, estado_pago: p.pago_estado, estado: estadoDePago(p, hoy), ...resumenAbonos(p, abonos) }));
-    return { ok: true, formas, vigente, pagos: ordenar(lista), hoy };
+    const saldo = saldoDeMovimientos(movs);
+    // Cuánto de cada pago ya lo cubre dinero que el cliente tiene sin ligar
+    // (revisión final, 18-dic-2026): así la oficina no lo cobra dos veces.
+    const lista = cruzarConSaldo(
+      pagos.map((p) => ({ ...p, estado_pago: p.pago_estado, estado: estadoDePago(p, hoy), ...resumenAbonos(p, abonos) })),
+      saldo,
+    );
+    return { ok: true, formas, vigente, pagos: ordenar(lista), hoy, saldo };
   } catch (e) {
     (deps.log || console).error("[pagos] cobroDeCliente:", e?.message || e);
     return { ok: false, motivo: "No se pudo leer la forma de cobro. Intenta de nuevo." };
@@ -190,7 +206,7 @@ export async function generarPagoCon(ctx, { clienteId, entrada }) {
     const v = validarPago(entrada, { requiereFactura: Boolean(cliente.requiere_factura), hoy: hoyDe(deps) });
     if (!v.ok) return v;
     const fila = {
-      cliente_id: clienteId, tipo: "cargo", estado: "aplicada", pago_estado: "pendiente",
+      cliente_id: clienteId, tipo: "cargo", estado: "aplicada", pago_estado: "pendiente", fecha: hoyDe(deps),
       ...v.limpio, enviado_por: actor.id,
     };
     const { data: pago, error } = await sb.from("movimientos_saldo").insert(fila).select(COLUMNAS_PAGO).single();
@@ -239,17 +255,42 @@ export async function marcarPagadoCon({ sb, anotar, actor, deps }, { clienteId, 
     if (!pago) return { ok: false, motivo: "No encontramos ese pago." };
     if (pago.pago_estado === "pagado") return { ok: true, yaEstaba: true };
     if (pago.pago_estado !== "pendiente") return { ok: false, motivo: "Un pago cancelado no se marca como pagado." };
-    const { falta } = resumenAbonos(pago, await abonosLigados(sb, { clienteId, pagoId }));
-    if (!(falta > 0)) return { ok: true, yaEstaba: true };
+    const movs = await movimientosDe(sb, clienteId);
+    // Un depósito ligado que todavía no se revisa: si se marca pagado y luego
+    // se aplica, el cliente queda con dinero que no dio (revisión final).
+    if (movs.some((m) => m.tipo === "abono" && m.pago_id === pagoId && m.estado === "por-verificar")) {
+      return {
+        ok: false,
+        motivo: "Este pago tiene un depósito del cliente esperando revisión. Aplícalo o recházalo en Saldos de clientes.",
+      };
+    }
+    // Lo que falta, descontando el dinero que el cliente ya tiene sin ligar
+    // (subió su depósito sin elegir pago, o tenía saldo a favor): ese no se
+    // vuelve a abonar.
+    const cruzado = cruzarConSaldo(pagosParaCliente(movs, hoyDe(deps)), saldoDeMovimientos(movs));
+    const este = cruzado.find((p) => p.id === pagoId);
+    if (!este) return { ok: true, yaEstaba: true };
     const n = String(nota ?? "").trim().slice(0, 300);
-    const { error } = await sb.from("movimientos_saldo").insert({
-      cliente_id: clienteId, tipo: "abono", estado: "aplicada", monto: falta, pago_id: pagoId,
-      concepto: n ? `Pago registrado por la oficina · ${n}` : "Pago registrado por la oficina",
-      verificado_por: actor.id,
+    if (este.porPagar > 0) {
+      const { error } = await sb.from("movimientos_saldo").insert({
+        cliente_id: clienteId, tipo: "abono", estado: "aplicada", monto: este.porPagar, pago_id: pagoId,
+        fecha: hoyDe(deps),
+        concepto: n ? `Pago registrado por la oficina · ${n}` : "Pago registrado por la oficina",
+        verificado_por: actor.id,
+      });
+      if (error) throw new Error(error.message);
+    }
+    // Si se cubrió con saldo libre, el abono nuevo (o ninguno) no llega al
+    // total y la base no lo marca sola: se marca aquí.
+    const { error: e2 } = await sb.from("movimientos_saldo")
+      .update({ pago_estado: "pagado", pagado_en: ahoraIso(deps), pagado_por: actor.id })
+      .eq("id", pagoId).eq("pago_estado", "pendiente");
+    if (e2) throw new Error(e2.message);
+    await anotar({
+      accion: "pago_marcado", tabla: "movimientos_saldo", registroId: pagoId,
+      detalle: { monto: este.porPagar, con_saldo: este.cubiertoConSaldo, nota: n || null },
     });
-    if (error) throw new Error(error.message);
-    await anotar({ accion: "pago_marcado", tabla: "movimientos_saldo", registroId: pagoId, detalle: { monto: falta, nota: n || null } });
-    return { ok: true };
+    return { ok: true, conSaldo: este.cubiertoConSaldo };
   } catch (e) {
     (deps.log || console).error("[pagos] marcar pagado:", e?.message || e);
     return { ok: false, motivo: "No se pudo marcar como pagado. Intenta de nuevo." };

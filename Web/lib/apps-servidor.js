@@ -4,6 +4,7 @@ import { enviarPush, tokensDeUsuarios, usuariosOficina } from "./push.mjs";
 import { mensajePushParada } from "./oficina-recolecciones.mjs";
 import { cambiarEstadoSolicitudComo } from "./recolecciones-oficina";
 import { usuariosDeClienteCon, conteosClienteCon } from "./clientes-servidor";
+import { sinPagosCancelados } from "./cobro.mjs";
 import { puedeEliminarCliente, permisosDeEstado } from "./estado-cliente.mjs";
 import { validarDatosCliente } from "./cuenta-cliente.mjs";
 import { cambiarContrasenaCon, validarCambioContrasena } from "./mi-cuenta.mjs";
@@ -31,7 +32,7 @@ export async function fichaClienteCon(sb, { clienteId, rol, permisos }) {
       .eq("cliente_id", clienteId).order("alias"),
     sb.from("solicitudes_recoleccion").select("id, folio, estado, fecha_pedida, fecha_confirmada").eq("cliente_id", clienteId)
       .order("fecha_pedida", { ascending: false }).limit(8),
-    sb.from("movimientos_saldo").select("id, folio, tipo, concepto, monto, estado, fecha").eq("cliente_id", clienteId)
+    sb.from("movimientos_saldo").select("id, folio, tipo, concepto, monto, estado, fecha, pago_estado").eq("cliente_id", clienteId)
       .order("fecha", { ascending: false }).limit(8),
   ]);
   if (cli.error || !cli.data) return { ok: false, motivo: "No encontré ese cliente." };
@@ -42,7 +43,8 @@ export async function fichaClienteCon(sb, { clienteId, rol, permisos }) {
     cliente: cli.data,
     puntos: doms.data || [],
     solicitudes: sols.data || [],
-    movimientos: movs.data || [],
+    // Los pagos cancelados se ven en "Pagos" con su motivo, no aquí como cargo.
+    movimientos: sinPagosCancelados(movs.data || []),
     usuarios: usuarios.ok ? usuarios.usuarios : [],
     conteos,
     puedeEliminar: puedeEliminarCliente({ rol, permisos: permisos || [] }),

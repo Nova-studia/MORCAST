@@ -1,5 +1,5 @@
 import { sinPruebasEnConsulta } from "./cuentas-prueba.js";
-import { pagosParaCliente, hoyEnReynosa } from "./web/cobro.mjs";
+import { pagosParaCliente, hoyEnReynosa, cruzarConSaldo, sinPagosCancelados } from "./web/cobro.mjs";
 import { idsCuentasPrueba } from "./cuentas-prueba-datos";
 
 /** Lista para `.not("cliente_id","in", …)`; vacía → un id que no existe. */
@@ -352,7 +352,7 @@ export async function miSaldo() {
 export async function misPagos() {
   if (!haySupabase() || esCuentaDeMuestra()) return [];
   try {
-    const [{ data: cargos, error: e1 }, { data: abonos, error: e2 }] = await Promise.all([
+    const [{ data: cargos, error: e1 }, { data: abonos, error: e2 }, { data: cuenta, error: e3 }] = await Promise.all([
       supabase.from("movimientos_saldo")
         .select("id, folio, tipo, concepto, monto, pago_estado, fecha_limite, periodo_desde, periodo_hasta")
         .eq("tipo", "cargo").not("pago_estado", "is", null).neq("pago_estado", "cancelado")
@@ -360,9 +360,15 @@ export async function misPagos() {
       supabase.from("movimientos_saldo")
         .select("id, tipo, monto, estado, pago_id")
         .eq("tipo", "abono").not("pago_id", "is", null),
+      supabase.from("saldos_clientes").select("saldo").limit(1).maybeSingle(),
     ]);
     if (e1 || e2) return [];
-    return pagosParaCliente([...(cargos || []), ...(abonos || [])], hoyEnReynosa());
+    // El dinero que ya tiene sin ligar (saldo a favor) cubre primero sus
+    // pagos: `porPagar` es lo que de verdad le falta. Sin saldo, no se cruza.
+    return cruzarConSaldo(
+      pagosParaCliente([...(cargos || []), ...(abonos || [])], hoyEnReynosa()),
+      e3 || !cuenta ? null : cuenta.saldo,
+    );
   } catch {
     return [];
   }
@@ -374,11 +380,12 @@ export async function misMovimientos() {
 
   const { data, error } = await supabase
     .from("movimientos_saldo")
-    .select("id, folio, fecha, concepto, tipo, monto, estado, banco, referencia, comprobante_nombre")
+    .select("id, folio, fecha, concepto, tipo, monto, estado, banco, referencia, comprobante_nombre, pago_estado")
     .order("fecha", { ascending: false });
 
   if (error) return [];
-  return (data || []).map((m) => ({
+  // Un pago cancelado ya no cuenta en el saldo: tampoco se enseña (18-dic-2026).
+  return sinPagosCancelados(data || []).map((m) => ({
     id: m.id,
     folio: m.folio || "",
     fecha: m.fecha,

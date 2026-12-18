@@ -366,3 +366,79 @@ test("guardarFormaCobroCon explica cuando la base no deja (sin permiso de precio
   assert.equal(r.ok, false);
   assert.match(r.motivo, /permiso/);
 });
+
+/* ===== Arreglos de la revisión final (18-dic-2026) ===== */
+
+test("marcar pagado NO inventa dinero si el cliente ya depositó sin ligarlo al pago", async () => {
+  // Subió $1,160 sin elegir pago y se le aplicó: su saldo ya está en 0.
+  const sb = falso({
+    movimientos_saldo: [
+      { id: "p1", cliente_id: "c1", tipo: "cargo", pago_estado: "pendiente", monto: 1160, fecha_limite: "2026-12-10" },
+      { id: "a1", cliente_id: "c1", tipo: "abono", estado: "aplicada", monto: 1160, pago_id: null },
+    ],
+  });
+  const { ctx } = contexto(sb);
+  const r = await marcarPagadoCon(ctx, { clienteId: "c1", pagoId: "p1" });
+  assert.equal(r.ok, true);
+  assert.equal(r.conSaldo, 1160);
+  assert.equal(sb.db.movimientos_saldo.length, 2, "no se inserta otro abono");
+  assert.equal(sb.db.movimientos_saldo[0].pago_estado, "pagado");
+  assert.equal(sb.db.movimientos_saldo[0].pagado_por, "yo");
+});
+
+test("marcar pagado con saldo libre parcial solo abona lo que de verdad falta", async () => {
+  // $500 libres de un depósito sin ligar; el pago es de $1,160.
+  const sb = falso({
+    movimientos_saldo: [
+      { id: "p1", cliente_id: "c1", tipo: "cargo", pago_estado: "pendiente", monto: 1160, fecha_limite: "2026-12-10" },
+      { id: "a1", cliente_id: "c1", tipo: "abono", estado: "aplicada", monto: 500, pago_id: null },
+    ],
+  });
+  const { ctx } = contexto(sb);
+  const r = await marcarPagadoCon(ctx, { clienteId: "c1", pagoId: "p1" });
+  assert.equal(r.ok, true);
+  const abono = sb.db.movimientos_saldo.at(-1);
+  assert.equal(abono.monto, 660);
+  assert.equal(abono.fecha, "2026-12-18");
+  assert.equal(sb.db.movimientos_saldo[0].pago_estado, "pagado");
+});
+
+test("marcar pagado se niega si hay un depósito ligado esperando revisión", async () => {
+  const sb = falso({
+    movimientos_saldo: [
+      { id: "p1", cliente_id: "c1", tipo: "cargo", pago_estado: "pendiente", monto: 1160, fecha_limite: "2026-12-10" },
+      { id: "a1", cliente_id: "c1", tipo: "abono", estado: "por-verificar", monto: 1160, pago_id: "p1" },
+    ],
+  });
+  const { ctx } = contexto(sb);
+  const r = await marcarPagadoCon(ctx, { clienteId: "c1", pagoId: "p1" });
+  assert.equal(r.ok, false);
+  assert.match(r.motivo, /Saldos de clientes/);
+  assert.equal(sb.db.movimientos_saldo.length, 2);
+  assert.equal(sb.db.movimientos_saldo[0].pago_estado, "pendiente");
+});
+
+test("el cargo del pago se fecha con el día de Reynosa, no el de UTC", async () => {
+  const sb = falso({ clientes: [CLIENTE] });
+  const { ctx } = contexto(sb);
+  ctx.deps.ahora = () => new Date("2026-12-19T05:30:00Z"); // 23:30 del 18 en Reynosa
+  const r = await generarPagoCon(ctx, { clienteId: "c1", entrada: ENTRADA });
+  assert.equal(r.ok, true);
+  assert.equal(sb.db.movimientos_saldo.at(-1).fecha, "2026-12-18");
+});
+
+test("cobroDeClienteCon dice cuánto de cada pago ya cubre su saldo a favor", async () => {
+  const sb = falso({
+    formas_cobro: [],
+    movimientos_saldo: [
+      { id: "p1", cliente_id: "c1", tipo: "cargo", pago_estado: "pendiente", monto: 1160, fecha_limite: "2026-12-25", creado: "2026-12-18T10:00:00Z" },
+      { id: "a1", cliente_id: "c1", tipo: "abono", estado: "aplicada", monto: 2000, pago_id: null },
+    ],
+  });
+  const { ctx } = contexto(sb);
+  const r = await cobroDeClienteCon(ctx, { clienteId: "c1" });
+  assert.equal(r.ok, true);
+  assert.equal(r.pagos[0].cubiertoConSaldo, 1160);
+  assert.equal(r.pagos[0].porPagar, 0);
+  assert.equal(r.saldo, 840);
+});

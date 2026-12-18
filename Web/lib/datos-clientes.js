@@ -16,7 +16,7 @@ import { CLIENTES_ADMIN, USUARIOS_ADMIN } from "@/lib/admin-datos";
 import { sectoresDemoDeCliente } from "@/lib/datos-sectores";
 import { ordenarSectores } from "@/lib/sectores.mjs";
 import { filaClienteNuevo } from "@/lib/admin-app.mjs";
-import { hoyEnReynosa, vencidosPorCliente, pagosParaCliente } from "@/lib/cobro.mjs";
+import { hoyEnReynosa, vencidosPorCliente, pagosParaCliente, cruzarConSaldo } from "@/lib/cobro.mjs";
 
 const ROLES_LEGIBLES = {
   dueno: "Dueño",
@@ -102,7 +102,9 @@ export async function listarClientes() {
     // Cuenta corriente (db/035): saldo negativo = lo que debe. Los cargos
     // ya pagados no son "por pagar".
     porPagar: Math.max(0, -Number(porId[c.id]?.saldo ?? 0)),
-    vencidos: vencidos[c.id] || 0,
+    // Si su saldo a favor ya cubre lo que debe, no se pinta "Pago vencido"
+    // (la ficha le dice a la oficina que lo marque pagado).
+    vencidos: Number(porId[c.id]?.saldo ?? 0) < 0 ? vencidos[c.id] || 0 : 0,
     tieneAcceso: conAccesoIds.has(c.id),
     // db/027: "¿Requiere factura?" y las cuentas de revisión de Apple/Google.
     requiereFactura: Boolean(c.requiere_factura),
@@ -429,7 +431,7 @@ export async function listarRoles() {
 export async function misPagos({ lanzar = false } = {}) {
   if (!haySupabaseNavegador()) return [];
   const supabase = supabaseNavegador();
-  const [{ data: cargos, error: e1 }, { data: abonos, error: e2 }] = await Promise.all([
+  const [{ data: cargos, error: e1 }, { data: abonos, error: e2 }, { data: cuenta, error: e3 }] = await Promise.all([
     supabase.from("movimientos_saldo")
       .select("id, folio, tipo, concepto, monto, pago_estado, fecha_limite, periodo_desde, periodo_hasta")
       .eq("tipo", "cargo").not("pago_estado", "is", null).neq("pago_estado", "cancelado")
@@ -437,6 +439,7 @@ export async function misPagos({ lanzar = false } = {}) {
     supabase.from("movimientos_saldo")
       .select("id, tipo, monto, estado, pago_id")
       .eq("tipo", "abono").not("pago_id", "is", null),
+    supabase.from("saldos_clientes").select("saldo").limit(1).maybeSingle(),
   ]);
   const fallo = e1 || e2;
   if (fallo) {
@@ -444,7 +447,12 @@ export async function misPagos({ lanzar = false } = {}) {
     if (lanzar) throw new Error("No se pudieron cargar tus pagos. Revisa tu conexión.");
     return [];
   }
-  return pagosParaCliente([...(cargos || []), ...(abonos || [])], hoyEnReynosa());
+  // El dinero que ya tiene sin ligar (saldo a favor) cubre primero sus pagos:
+  // `porPagar` es lo que de verdad le falta (revisión final, 18-dic-2026).
+  return cruzarConSaldo(
+    pagosParaCliente([...(cargos || []), ...(abonos || [])], hoyEnReynosa()),
+    e3 || !cuenta ? null : cuenta.saldo,
+  );
 }
 
 /** Cómo se le cobra al cliente (sin la nota interna), o null si no hay. */
