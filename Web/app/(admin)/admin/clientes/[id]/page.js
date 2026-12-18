@@ -14,6 +14,7 @@ import {
 } from "@/app/acciones-clientes";
 import { cobroDeClienteAccion } from "@/app/acciones-cobro";
 import FichaFormaCobro from "@/components/admin/FichaFormaCobro";
+import FichaPagos from "@/components/admin/FichaPagos";
 import { etiquetaEstado, resumenBorrado } from "@/lib/estado-cliente.mjs";
 import { pesos, fechaLarga } from "@/lib/portal-datos";
 
@@ -242,6 +243,10 @@ export default function FichaCliente() {
       {cobro && !cobro.ok && <div className="pt-login-error" role="alert" style={{ marginBottom: "1.1rem" }}>{cobro.motivo}</div>}
       {cobro?.ok && (
         <FichaFormaCobro cliente={c} cobro={cobro} puedeEditar={cobro.puedeCobrar}
+          onCambio={() => { cargar(); cargarCobro(); }} />
+      )}
+      {cobro?.ok && (
+        <FichaPagos cliente={c} cobro={cobro} puedeCobrar={cobro.puedeCobrar}
           onCambio={() => { cargar(); cargarCobro(); }} />
       )}
 
