@@ -6,7 +6,7 @@ import {
   prepararPagoAccion, generarPagoAccion, reenviarAvisoPagoAccion, marcarPagadoAccion, cancelarPagoAccion,
   aprobarBorradorAccion, descartarBorradorAccion,
 } from "@/app/acciones-cobro";
-import { totalesDe, dinero, fechaLarga, periodoLegible, traslapa, MODALIDADES_COBRO, fechaDeInstante, montoPorPeriodos } from "@/lib/cobro.mjs";
+import { totalesDe, dinero, fechaLarga, periodoLegible, traslapa, MODALIDADES_COBRO, fechaDeInstante, montoPorPeriodos, hastaDePeriodos } from "@/lib/cobro.mjs";
 import { leerMonto } from "@/lib/precios.mjs";
 
 /**
@@ -104,7 +104,10 @@ export default function FichaPagos({ cliente, cobro, puedeCobrar, onCambio }) {
 
   const cambiarPeriodos = (n) => {
     // redondeado: $1,250.10 × 3 daba "3750.2999999999997" y el botón se trababa.
-    setForm({ ...form, periodos: n, subtotal: String(montoPorPeriodos(prep.forma.monto, n)) });
+    // Y la fecha final cubre esos periodos (revisión final): si no, la tarea
+    // de pagos automáticos volvería a armar meses ya cobrados.
+    const hasta = hastaDePeriodos({ modalidad: prep.forma.modalidad, desde: form.desde, periodos: n }) || form.hasta;
+    setForm({ ...form, periodos: n, hasta, subtotal: String(montoPorPeriodos(prep.forma.monto, n)) });
   };
 
   const mandar = async () => {

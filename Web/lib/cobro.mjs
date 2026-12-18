@@ -196,6 +196,18 @@ export function siguientePeriodoAuto({ modalidad, ultimoHasta, inicio }) {
   return { desde, hasta: finDeMes(desde) }; // mensual y por recolección: un mes
 }
 
+/**
+ * Fecha final de `periodos` periodos seguidos desde `desde` (1 a 12): cobrar
+ * 3 meses a mano cubre 3 meses, y la tarea no los vuelve a armar.
+ */
+export function hastaDePeriodos({ modalidad, desde, periodos }) {
+  if (!esFecha(desde)) return null;
+  const n = Math.min(12, Math.max(1, Math.trunc(Number(periodos)) || 1));
+  let p = siguientePeriodoAuto({ modalidad, ultimoHasta: null, inicio: desde });
+  for (let i = 1; i < n; i++) p = siguientePeriodoAuto({ modalidad, ultimoHasta: p.hasta, inicio: desde });
+  return p.hasta;
+}
+
 /** Los periodos ya terminados que faltan por armar (máximo `tope`). */
 export function periodosPorArmar({ modalidad, ultimoHasta, inicio, hoy, tope = 6 }) {
   if (!esFecha(inicio) || !esFecha(hoy)) return [];

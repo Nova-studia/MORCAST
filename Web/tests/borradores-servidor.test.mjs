@@ -252,3 +252,33 @@ test("correoBorradoresListos: a la oficina, con el número, los clientes escapad
   assert.match(enviado.html, /\/admin\/saldos/);
   assert.equal(enviado.to.length, 1);
 });
+
+// ------------------------------------------------ revisión final
+test("con más filas que el tope de Supabase no toma una forma vieja: el cliente que apagó el interruptor no recibe borrador", async () => {
+  const otras = Array.from({ length: 5 }, (_, i) => ({ ...FORMA, id: `x${i}`, cliente_id: `otro${i}`, automatico: false }));
+  const apagada = { ...FORMA, id: "f2", automatico: false, vale_desde: "2026-12-20T18:00:00Z", creado: "2026-12-20T18:00:00Z" };
+  const sb = falso({
+    clientes: [CLIENTE], formas_cobro: [FORMA, ...otras, apagada], movimientos_saldo: [], borradores_pago: [], solicitudes_recoleccion: [],
+  }, {}, { ...UNICO, tope: 3 });
+  const r = await armarBorradoresCon(contexto(sb).ctx);
+  assert.equal(r.creados.length, 0);
+  assert.equal(sb.db.borradores_pago.length, 0);
+});
+
+test("con más pagos que el tope, un pago manual que ya cubrió diciembre sigue contando", async () => {
+  const ajenos = Array.from({ length: 5 }, (_, i) => ({ id: `a${i}`, cliente_id: `otro${i}`, tipo: "cargo", pago_estado: "pagado", periodo_hasta: "2026-12-31" }));
+  const suyo = { id: "p1", cliente_id: "c1", tipo: "cargo", pago_estado: "pendiente", periodo_desde: "2026-12-01", periodo_hasta: "2026-12-31" };
+  const sb = falso({
+    clientes: [CLIENTE], formas_cobro: [FORMA], movimientos_saldo: [...ajenos, suyo], borradores_pago: [], solicitudes_recoleccion: [],
+  }, {}, { ...UNICO, tope: 3 });
+  assert.equal((await armarBorradoresCon(contexto(sb).ctx)).creados.length, 0);
+});
+
+test("aprobar y descartar firman quién lo resolvió (la llave de servicio no trae sesión)", async () => {
+  const sb = base({ borradores: [{ ...BORRADOR }, { ...BORRADOR, id: "b-2", periodo_desde: "2026-11-01" }] });
+  const { ctx } = contexto(sb);
+  await aprobarBorradorCon(ctx, { borradorId: BORRADOR.id, entrada: ENTRADA });
+  await descartarBorradorCon(ctx, { borradorId: "b-2", motivo: "ya se cobró" });
+  assert.equal(sb.db.borradores_pago[0].resuelto_por, "dueno");
+  assert.equal(sb.db.borradores_pago[1].resuelto_por, "dueno");
+});

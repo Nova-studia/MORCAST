@@ -57,6 +57,11 @@ create policy borradores_pago_resuelven on public.borradores_pago for update to 
 create or replace function public.borradores_candado()
 returns trigger language plpgsql security definer set search_path = public as $$
 begin
+  -- Lo que hace Postgres solo (on delete set null al borrar un perfil o un
+  -- pago) no es una edición: no se traba (igual que en la 035).
+  if pg_trigger_depth() > 1 then
+    return new;
+  end if;
   if new.cliente_id <> old.cliente_id or new.periodo_desde <> old.periodo_desde
      or new.periodo_hasta <> old.periodo_hasta or new.modalidad <> old.modalidad
      or new.subtotal <> old.subtotal or new.iva <> old.iva or new.monto <> old.monto
@@ -79,7 +84,9 @@ begin
     end if;
   end if;
   if new.estado <> old.estado then
-    new.resuelto_por := auth.uid();
+    -- Con sesión firma quien entró; el servidor (llave de servicio, sin
+    -- sesión) manda la firma de quien le dio al botón.
+    new.resuelto_por := coalesce(auth.uid(), new.resuelto_por);
     new.resuelto_en := now();
   end if;
   return new;

@@ -1077,6 +1077,19 @@ await debePasar("el dueño prende el cobro automático", "dueno",
 const { rows: [{ automatico: auto0 }] } = await db.query(
   `insert into public.formas_cobro (cliente_id, modalidad, monto) values ($1, 'mensual', 5) returning automatico`, [cli2.id]);
 igual("sin decir nada, el cobro automático nace apagado", auto0, false);
+// Revisión final: el servidor resuelve con la llave de servicio (sin sesión):
+// la firma la manda él; y borrar al empleado que resolvió no se traba.
+const U_RES = "00000000-0000-0000-0000-0000000000e1";
+await alta(U_RES, "res@t.mx", { rol: "admin" });
+const { rows: [b4] } = await db.query(BOR, [cli1.id, "2026-06-01", "2026-06-30"]);
+await db.query(`update public.borradores_pago set estado = 'descartado', motivo = 'prueba', resuelto_por = $2 where id = $1`, [b4.id, U_RES]);
+const { rows: [r4] } = await db.query(`select resuelto_por from public.borradores_pago where id = $1`, [b4.id]);
+igual("con la llave de servicio queda firmado quién lo resolvió", r4.resuelto_por, U_RES);
+try {
+  await db.query(`delete from public.perfiles where id = $1`, [U_RES]);
+  const { rows: [r5] } = await db.query(`select resuelto_por, estado from public.borradores_pago where id = $1`, [b4.id]);
+  igual("borrar al empleado deja el borrador sin firma, no lo traba", `${r5.resuelto_por}/${r5.estado}`, "null/descartado");
+} catch (e) { fallas++; console.log("  ✖ borrar al empleado que resolvió un borrador falla →", e.message); }
 const bB = (await db.query(`select count(*)::int n from public.bitacora where tabla = 'borradores_pago'`)).rows[0].n;
 igual("aprobar y descartar quedan en la bitácora", bB >= 2, true);
 }

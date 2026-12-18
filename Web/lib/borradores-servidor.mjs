@@ -21,19 +21,21 @@ import { generarPagoCon, hoyDe } from "./pagos-servidor.mjs";
 
 const SIN_RECOLECCIONES = "Sin recolecciones en el periodo";
 const esDuplicado = (msg) => /duplicate key|unique/i.test(String(msg || ""));
-const agrupar = (filas) => {
-  const m = new Map();
-  for (const f of filas || []) {
-    if (!m.has(f.cliente_id)) m.set(f.cliente_id, []);
-    m.get(f.cliente_id).push(f);
-  }
-  return m;
-};
 
 async function leer(q) {
   const { data, error } = await q;
   if (error) throw new Error(error.message);
   return data || [];
+}
+
+/** Supabase entrega 1000 filas como máximo: se pide por páginas. */
+async function leerTodo(armar, pagina = 1000) {
+  const todo = [];
+  for (let desde = 0; ; desde += pagina) {
+    const filas = await leer(armar().range(desde, desde + pagina - 1));
+    todo.push(...filas);
+    if (filas.length < pagina) return todo;
+  }
 }
 
 /** La tarea diaria. Nunca lanza: un cliente que falla no detiene a los demás. */
@@ -46,25 +48,33 @@ export async function armarBorradoresCon({ sb, anotar, deps }) {
   let omitidos = 0;
   let descartadosSolos = 0;
   try {
-    const [clientes, formas, pagos, borradores] = await Promise.all([
-      leer(sb.from("clientes").select("id, folio, empresa, estado, requiere_factura, dias_credito").neq("estado", "baja")),
-      leer(sb.from("formas_cobro").select("id, cliente_id, modalidad, monto, recolecciones_semana, automatico, vale_desde, creado")),
-      leer(sb.from("movimientos_saldo").select("cliente_id, periodo_hasta, pago_estado")
-        .eq("tipo", "cargo").not("pago_estado", "is", null)),
-      leer(sb.from("borradores_pago").select("cliente_id, periodo_hasta")),
-    ]);
-    const formasDe = agrupar(formas);
-    const pagosDe = agrupar(pagos);
-    const borradoresDe = agrupar(borradores);
+    // Solo los clientes que alguna vez prendieron el interruptor; de cada uno
+    // se lee lo suyo (revisión final: leer tablas completas topaba en 1000
+    // filas y podía tomar una forma vieja o perder un pago).
+    const candidatos = [...new Set((await leerTodo(() => sb.from("formas_cobro")
+      .select("cliente_id").eq("automatico", true).order("cliente_id"))).map((f) => f.cliente_id))];
+    const clientes = [];
+    for (let i = 0; i < candidatos.length; i += 200) {
+      clientes.push(...await leer(sb.from("clientes").select("id, folio, empresa, estado, requiere_factura, dias_credito")
+        .in("id", candidatos.slice(i, i + 200)).neq("estado", "baja")));
+    }
 
     for (const cliente of clientes) {
       try {
-        const suyas = (formasDe.get(cliente.id) || []).filter((f) => new Date(f.vale_desde) <= ahora);
+        const [formas, pagos, borradores] = await Promise.all([
+          leerTodo(() => sb.from("formas_cobro").select("id, cliente_id, modalidad, monto, recolecciones_semana, automatico, vale_desde, creado")
+            .eq("cliente_id", cliente.id).order("vale_desde")),
+          leerTodo(() => sb.from("movimientos_saldo").select("cliente_id, periodo_hasta, pago_estado")
+            .eq("cliente_id", cliente.id).eq("tipo", "cargo").not("pago_estado", "is", null).order("periodo_hasta")),
+          leerTodo(() => sb.from("borradores_pago").select("cliente_id, periodo_hasta")
+            .eq("cliente_id", cliente.id).order("periodo_hasta")),
+        ]);
+        const suyas = formas.filter((f) => new Date(f.vale_desde) <= ahora);
         const forma = formaVigente(suyas, ahora);
         if (!forma || forma.automatico !== true || !(Number(forma.monto) > 0)) continue;
         const periodos = periodosPorArmar({
           modalidad: forma.modalidad,
-          ultimoHasta: ultimoHastaDe(pagosDe.get(cliente.id), borradoresDe.get(cliente.id)),
+          ultimoHasta: ultimoHastaDe(pagos, borradores),
           inicio: inicioAutomatico(suyas),
           hoy,
         });
@@ -196,7 +206,7 @@ export async function aprobarBorradorCon(ctx, { borradorId, entrada = {} }) {
     });
     if (!r.ok) return r;
     const { error } = await sb.from("borradores_pago")
-      .update({ estado: "aprobado", pago_id: r.pago.id }).eq("id", b.id).eq("estado", "por-aprobar");
+      .update({ estado: "aprobado", pago_id: r.pago.id, resuelto_por: ctx.actor?.id || null }).eq("id", b.id).eq("estado", "por-aprobar");
     if (error) {
       log.error("[borradores] marcar aprobado:", error.message);
       return { ok: false, motivo: "El pago se mandó, pero el borrador no quedó marcado. Vuelve a darle a Aprobar: no se duplica." };
@@ -212,7 +222,7 @@ export async function aprobarBorradorCon(ctx, { borradorId, entrada = {} }) {
   }
 }
 
-export async function descartarBorradorCon({ sb, anotar, deps = {} }, { borradorId, motivo }) {
+export async function descartarBorradorCon({ sb, anotar, actor, deps = {} }, { borradorId, motivo }) {
   const m = String(motivo ?? "").trim();
   if (!m) return { ok: false, motivo: "Escribe por qué se descarta." };
   if (m.length > 300) return { ok: false, motivo: "El motivo es muy largo (máximo 300 letras)." };
@@ -222,7 +232,7 @@ export async function descartarBorradorCon({ sb, anotar, deps = {} }, { borrador
     if (b.estado === "descartado") return { ok: true, yaEstaba: true };
     if (b.estado !== "por-aprobar") return { ok: false, motivo: "Ese borrador ya se aprobó: si hace falta, cancela el pago." };
     const { error } = await sb.from("borradores_pago")
-      .update({ estado: "descartado", motivo: m }).eq("id", b.id).eq("estado", "por-aprobar");
+      .update({ estado: "descartado", motivo: m, resuelto_por: actor?.id || null }).eq("id", b.id).eq("estado", "por-aprobar");
     if (error) throw new Error(error.message);
     await anotar({ accion: "borrador_descartado", tabla: "borradores_pago", registroId: b.id, detalle: { motivo: m } });
     return { ok: true };

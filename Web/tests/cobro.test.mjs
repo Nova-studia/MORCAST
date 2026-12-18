@@ -365,3 +365,14 @@ test("ultimoHastaDe: ignora pagos cancelados y cuenta borradores aunque estén d
   assert.equal(ultimoHastaDe(pagos, [{ periodo_hasta: "2026-11-30", estado: "descartado" }]), "2026-11-30");
   assert.equal(ultimoHastaDe([], []), null);
 });
+
+import { hastaDePeriodos } from "../lib/cobro.mjs";
+
+test("hastaDePeriodos: cobrar 3 meses a mano recorre la fecha final 3 meses (revisión final)", () => {
+  assert.equal(hastaDePeriodos({ modalidad: "mensual", desde: "2026-12-01", periodos: 3 }), "2027-02-28");
+  assert.equal(hastaDePeriodos({ modalidad: "mensual", desde: "2026-12-01", periodos: 1 }), "2026-12-31");
+  assert.equal(hastaDePeriodos({ modalidad: "semanal", desde: "2026-12-07", periodos: 2 }), "2026-12-20");
+  assert.equal(hastaDePeriodos({ modalidad: "quincenal", desde: "2026-12-01", periodos: 2 }), "2026-12-30");
+  assert.equal(hastaDePeriodos({ modalidad: "mensual", desde: "2026-12-01", periodos: 99 }), hastaDePeriodos({ modalidad: "mensual", desde: "2026-12-01", periodos: 12 }));
+  assert.equal(hastaDePeriodos({ modalidad: "mensual", desde: "no", periodos: 2 }), null);
+});

@@ -4,7 +4,7 @@
  * null), deja inyectar errores por "tabla:op" y simula llaves únicas
  * (`unicos: { tabla: [columnas] }`).
  */
-export function falso(tablas = {}, errores = {}, { unicos = {} } = {}) {
+export function falso(tablas = {}, errores = {}, { unicos = {}, tope = Infinity } = {}) {
   const db = Object.fromEntries(Object.entries(tablas).map(([t, filas]) => [t, filas.map((f) => ({ ...f }))]));
   const ops = [];
   let n = 0;
@@ -20,6 +20,7 @@ export function falso(tablas = {}, errores = {}, { unicos = {} } = {}) {
       is(c, v) { filtros.push((f) => (f[c] ?? null) === v); return this; },
       not(c, o, v) { filtros.push((f) => (f[c] ?? null) !== v); return this; },
       order() { return this; },
+      range(desde, hasta) { this._rango = [desde, hasta]; return this; },
       limit() { return this; },
       select() { this._devolver = true; return this; },
       maybeSingle() { this._uno = true; return this; },
@@ -31,7 +32,11 @@ export function falso(tablas = {}, errores = {}, { unicos = {} } = {}) {
         db[tabla] ||= [];
         const pasa = (f) => filtros.every((fn) => fn(f));
         let filas;
-        if (op === "select") filas = db[tabla].filter(pasa);
+        if (op === "select") {
+          filas = db[tabla].filter(pasa);
+          // Supabase entrega `tope` filas como máximo si no se pide un rango.
+          filas = this._rango ? filas.slice(this._rango[0], this._rango[1] + 1) : filas.slice(0, tope);
+        }
         else if (op === "insert") {
           const nuevas = (Array.isArray(valor) ? valor : [valor]).map((v) => ({ id: `nuevo-${++n}`, creado: "2026-12-18T18:00:00Z", ...v }));
           const llave = unicos[tabla];
