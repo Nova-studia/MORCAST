@@ -1,9 +1,10 @@
 "use client";
 
-import { useRef, useState } from "react";
-import { Receipt, PaperPlaneTilt, ArrowClockwise, CheckCircle, XCircle, WarningCircle } from "@phosphor-icons/react/dist/ssr";
+import { useEffect, useRef, useState } from "react";
+import { Receipt, PaperPlaneTilt, ArrowClockwise, CheckCircle, XCircle, WarningCircle, Robot } from "@phosphor-icons/react/dist/ssr";
 import {
   prepararPagoAccion, generarPagoAccion, reenviarAvisoPagoAccion, marcarPagadoAccion, cancelarPagoAccion,
+  aprobarBorradorAccion, descartarBorradorAccion,
 } from "@/app/acciones-cobro";
 import { totalesDe, dinero, fechaLarga, periodoLegible, traslapa, MODALIDADES_COBRO, fechaDeInstante, montoPorPeriodos } from "@/lib/cobro.mjs";
 import { leerMonto } from "@/lib/precios.mjs";
@@ -17,6 +18,11 @@ import { leerMonto } from "@/lib/precios.mjs";
  * calcular (cobro.mjs → validarPago). La clave de envío se crea al ABRIR el
  * formulario: un doble clic en "Mandar pago" manda la misma y la base no deja
  * entrar dos (db/035).
+ *
+ * BORRADORES (db/036): los pagos automáticos que armó la tarea de la mañana.
+ * "Revisar y aprobar" abre este mismo formulario con el periodo del borrador
+ * (fijo) y la clave = id del borrador; mandarlo los aprueba. Desde Saldos se
+ * llega con ?borrador=<id> y se abre solo.
  */
 
 const PASTILLA = {
@@ -43,15 +49,24 @@ export default function FichaPagos({ cliente, cobro, puedeCobrar, onCambio }) {
   const [error, setError] = useState("");
   const [aviso, setAviso] = useState("");
   const [accion, setAccion] = useState(null); // { tipo: "pagado"|"cancelar", pago, texto }
+  const [descartando, setDescartando] = useState(null); // { id, texto }
   const enviando = useRef(false);
+  const abrioBorrador = useRef(false);
 
   const pagos = cobro?.pagos || [];
+  const borradores = cobro?.borradores || [];
   const factura = Boolean(cliente.requiere_factura);
 
-  const abrir = async () => {
+  const abrir = async (borrador = null) => {
     setError(""); setAviso(""); setOcupado(true);
-    const r = await prepararPagoAccion(cliente.id);
-    setOcupado(false);
+    let r;
+    try {
+      r = await prepararPagoAccion(cliente.id, borrador?.id || null);
+    } catch {
+      r = { ok: false, motivo: "No hubo respuesta del servidor. Revisa tu conexión e intenta de nuevo." };
+    } finally {
+      setOcupado(false);
+    }
     if (!r.ok) { setError(r.motivo || "No se pudo calcular el pago."); return; }
     setPrep(r);
     setForm({
@@ -61,9 +76,23 @@ export default function FichaPagos({ cliente, cobro, puedeCobrar, onCambio }) {
       periodos: "1",
       subtotal: r.propuesta.subtotal ? String(r.propuesta.subtotal) : "",
       fecha_limite: r.propuesta.fechaLimite,
-      clave_envio: crypto.randomUUID(),
+      // Con borrador, la clave es su id: aprobar dos veces no hace dos pagos.
+      clave_envio: borrador ? borrador.id : crypto.randomUUID(),
+      borradorId: borrador?.id || null,
     });
+    setTimeout(() => document.getElementById("pagos")?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
   };
+
+  // Desde "Pagos por aprobar" (Saldos) se llega con ?borrador=<id>.
+  useEffect(() => {
+    if (abrioBorrador.current || !borradores.length) return;
+    const id = new URLSearchParams(window.location.search).get("borrador");
+    const b = id && borradores.find((x) => x.id === id);
+    if (!b) return;
+    abrioBorrador.current = true;
+    abrir(b);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [borradores]);
 
   const subtotalNum = (() => {
     const m = leerMonto(form?.subtotal ?? "");
@@ -85,21 +114,26 @@ export default function FichaPagos({ cliente, cobro, puedeCobrar, onCambio }) {
     // Si la red se cae la acción lanza: sin esto el botón se quedaba en
     // "Mandando…". Reintentar es seguro: la misma clave_envio no duplica.
     let r;
+    const detalle = {
+      modalidad: prep.forma?.modalidad || "manual",
+      unitario: prep.propuesta.unitario, recolecciones: prep.propuesta.cantidad,
+      folios: prep.propuesta.folios, esperadas: prep.propuesta.esperadas,
+      periodos: fija && !form.borradorId ? Math.min(12, Math.max(1, Math.trunc(Number(form.periodos)) || 1)) : undefined,
+    };
     try {
-      r = await generarPagoAccion({
-      clienteId: cliente.id,
-      entrada: {
-        concepto: form.concepto, subtotal: form.subtotal,
-        periodo_desde: form.desde, periodo_hasta: form.hasta, fecha_limite: form.fecha_limite,
-        clave_envio: form.clave_envio,
-        detalle: {
-          modalidad: prep.forma?.modalidad || "manual",
-          unitario: prep.propuesta.unitario, recolecciones: prep.propuesta.cantidad,
-          folios: prep.propuesta.folios, esperadas: prep.propuesta.esperadas,
-          periodos: fija ? Math.min(12, Math.max(1, Math.trunc(Number(form.periodos)) || 1)) : undefined,
-        },
-      },
-      });
+      r = form.borradorId
+        ? await aprobarBorradorAccion({
+          borradorId: form.borradorId,
+          entrada: { concepto: form.concepto, subtotal: form.subtotal, fecha_limite: form.fecha_limite, detalle },
+        })
+        : await generarPagoAccion({
+          clienteId: cliente.id,
+          entrada: {
+            concepto: form.concepto, subtotal: form.subtotal,
+            periodo_desde: form.desde, periodo_hasta: form.hasta, fecha_limite: form.fecha_limite,
+            clave_envio: form.clave_envio, detalle,
+          },
+        });
     } catch {
       r = { ok: false, motivo: "No hubo respuesta del servidor. Revisa tu conexión y vuelve a darle: no se duplica." };
     } finally {
@@ -109,6 +143,10 @@ export default function FichaPagos({ cliente, cobro, puedeCobrar, onCambio }) {
     if (!r.ok) { setError(r.motivo || "No se mandó el pago."); return; }
     setForm(null); setPrep(null);
     setAviso(r.yaEstaba ? "Ese pago ya se había mandado." : textoAvisos(r.avisos));
+    if (form.borradorId && typeof window !== "undefined") {
+      // Que recargar la página no vuelva a abrir el borrador ya aprobado.
+      window.history.replaceState(null, "", window.location.pathname);
+    }
     onCambio?.();
   };
 
@@ -133,7 +171,7 @@ export default function FichaPagos({ cliente, cobro, puedeCobrar, onCambio }) {
       <div className="pt-card-head" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
         <h2>Pagos</h2>
         {!form && (
-          <button className="pt-btn pt-btn-verde" disabled={ocupado} onClick={abrir}>
+          <button className="pt-btn pt-btn-verde" disabled={ocupado} onClick={() => abrir()}>
             <Receipt /> {ocupado ? "Calculando…" : "Generar pago"}
           </button>
         )}
@@ -142,9 +180,57 @@ export default function FichaPagos({ cliente, cobro, puedeCobrar, onCambio }) {
       {error && <div className="pt-login-error" role="alert" style={{ marginBottom: "0.8rem" }}><WarningCircle /> {error}</div>}
       {aviso && <div className="pt-nota-demo" role="status" style={{ marginBottom: "0.8rem" }}><CheckCircle /> {aviso}</div>}
 
+      {!form && borradores.length > 0 && (
+        <div className="pt-card" style={{ marginBottom: "0.9rem" }} id="borradores">
+          <strong><Robot style={{ verticalAlign: "-2px" }} /> Pagos automáticos por aprobar ({borradores.length})</strong>
+          <p style={{ color: "var(--mc-gris)", fontSize: "0.85rem", margin: "0.3rem 0 0.4rem" }}>
+            Se armaron solos al terminar el periodo. El cliente no los ve hasta que los apruebes.
+          </p>
+          {borradores.map((b) => (
+            <div key={b.id} style={{ borderTop: "1px solid var(--mc-linea)", padding: "0.6rem 0", display: "flex", gap: "0.8rem", flexWrap: "wrap", alignItems: "center" }}>
+              <div style={{ flex: "1 1 260px", minWidth: 0 }}>
+                <div>{periodoLegible(b.periodo_desde, b.periodo_hasta)}</div>
+                <div style={{ color: "var(--mc-gris)", fontSize: "0.82rem" }}>
+                  {MODALIDADES_COBRO[b.modalidad]} · {b.recolecciones} recolecci{b.recolecciones === 1 ? "ón" : "ones"} en el periodo
+                </div>
+              </div>
+              <div className="num" style={{ fontWeight: 700, minWidth: 110, textAlign: "right" }}>{dinero(b.monto)}</div>
+              <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
+                <button className="pt-btn pt-btn-verde" disabled={ocupado} onClick={() => abrir(b)}><CheckCircle /> Revisar y aprobar</button>
+                <button className="pt-btn" disabled={ocupado} onClick={() => setDescartando({ id: b.id, texto: "" })}><XCircle /> Descartar</button>
+              </div>
+              {descartando?.id === b.id && (
+                <div className="pt-card" style={{ flex: "1 1 100%", marginTop: "0.3rem" }}>
+                  <div className="pt-campo">
+                    <label htmlFor={`desc-${b.id}`}>¿Por qué se descarta?</label>
+                    <input id={`desc-${b.id}`} className="pt-input" maxLength={300} value={descartando.texto}
+                      placeholder="Ej. ya se le cobró a mano" onChange={(e) => setDescartando({ ...descartando, texto: e.target.value })} />
+                  </div>
+                  <div style={{ display: "flex", gap: "0.5rem" }}>
+                    <button className="pt-btn" onClick={() => setDescartando(null)}>Volver</button>
+                    <button className="pt-btn pt-btn-verde" disabled={ocupado || descartando.texto.trim().length < 3}
+                      onClick={async () => {
+                        const ok = await correr(descartarBorradorAccion({ borradorId: b.id, motivo: descartando.texto }), "Borrador descartado. No se le cobra nada.");
+                        if (ok) setDescartando(null);
+                      }}>
+                      {ocupado ? "Guardando…" : "Descartar"}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
       {form && (
         <div className="pt-card" style={{ marginBottom: "0.9rem" }}>
-          <strong>Pago nuevo</strong>
+          <strong>{form.borradorId ? "Aprobar pago automático" : "Pago nuevo"}</strong>
+          {prep.cambioForma && (
+            <div className="pt-badge alerta" role="status" style={{ display: "block", margin: "0.4rem 0", whiteSpace: "normal" }}>
+              La forma de cobro cambió después de armar este borrador: antes {dinero(prep.cambioForma.antes)}, ahora {dinero(prep.cambioForma.ahora)}. Te propongo el monto nuevo; corrígelo si no aplica a este periodo.
+            </div>
+          )}
           <p style={{ color: "var(--mc-gris)", fontSize: "0.85rem", margin: "0.3rem 0 0.6rem" }}>
             {prep.forma
               ? <>Forma de cobro: <strong>{dinero(prep.forma.monto)}</strong> · {MODALIDADES_COBRO[prep.forma.modalidad]}.</>
@@ -166,15 +252,15 @@ export default function FichaPagos({ cliente, cobro, puedeCobrar, onCambio }) {
             </div>
             <div className="pt-campo" style={{ margin: 0 }}>
               <label htmlFor="pg-desde">Periodo desde</label>
-              <input id="pg-desde" className="pt-input" type="date" value={form.desde}
+              <input id="pg-desde" className="pt-input" type="date" value={form.desde} disabled={Boolean(form.borradorId)}
                 onChange={(e) => setForm({ ...form, desde: e.target.value })} />
             </div>
             <div className="pt-campo" style={{ margin: 0 }}>
               <label htmlFor="pg-hasta">Periodo hasta</label>
-              <input id="pg-hasta" className="pt-input" type="date" value={form.hasta}
+              <input id="pg-hasta" className="pt-input" type="date" value={form.hasta} disabled={Boolean(form.borradorId)}
                 onChange={(e) => setForm({ ...form, hasta: e.target.value })} />
             </div>
-            {fija && (
+            {fija && !form.borradorId && (
               <div className="pt-campo" style={{ margin: 0 }}>
                 <label htmlFor="pg-periodos">Número de periodos</label>
                 <input id="pg-periodos" className="pt-input" type="number" min={1} max={12} value={form.periodos}
@@ -203,7 +289,7 @@ export default function FichaPagos({ cliente, cobro, puedeCobrar, onCambio }) {
           <div style={{ display: "flex", gap: "0.5rem" }}>
             <button className="pt-btn" disabled={ocupado} onClick={() => { setForm(null); setPrep(null); }}>Cancelar</button>
             <button className="pt-btn pt-btn-verde" disabled={ocupado || !(subtotalNum > 0)} onClick={mandar}>
-              <PaperPlaneTilt /> {ocupado ? "Mandando…" : `Mandar pago de ${dinero(totales.total)}`}
+              <PaperPlaneTilt /> {ocupado ? "Mandando…" : `${form.borradorId ? "Aprobar y mandar" : "Mandar pago de"} ${dinero(totales.total)}`}
             </button>
           </div>
         </div>

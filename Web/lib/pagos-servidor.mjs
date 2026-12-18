@@ -77,6 +77,15 @@ async function pagosDe(sb, clienteId) {
   return data || [];
 }
 
+/** Pagos automáticos que esperan aprobación (db/036), el más viejo primero. */
+async function borradoresDe(sb, clienteId) {
+  const { data, error } = await sb.from("borradores_pago")
+    .select("id, cliente_id, periodo_desde, periodo_hasta, modalidad, subtotal, iva, monto, recolecciones, estado, creado")
+    .eq("cliente_id", clienteId).eq("estado", "por-aprobar").order("periodo_desde", { ascending: true });
+  if (error) throw new Error(error.message);
+  return data || [];
+}
+
 const ORDEN = { vencido: 0, pendiente: 0, pagado: 1, cancelado: 1 };
 
 /** Pendientes y vencidos primero (el que vence antes arriba); luego lo demás, lo más nuevo arriba. */
@@ -92,8 +101,9 @@ function ordenar(pagos) {
 export async function cobroDeClienteCon({ sb, deps }, { clienteId }) {
   try {
     const hoy = hoyDe(deps);
-    const [formas, pagos, abonos, movs] = await Promise.all([
+    const [formas, pagos, abonos, movs, borradores] = await Promise.all([
       formasDe(sb, clienteId), pagosDe(sb, clienteId), abonosLigados(sb, { clienteId }), movimientosDe(sb, clienteId),
+      borradoresDe(sb, clienteId),
     ]);
     const vigente = formaVigente(formas, deps.ahora ? deps.ahora() : new Date());
     const saldo = saldoDeMovimientos(movs);
@@ -103,7 +113,7 @@ export async function cobroDeClienteCon({ sb, deps }, { clienteId }) {
       pagos.map((p) => ({ ...p, estado_pago: p.pago_estado, estado: estadoDePago(p, hoy), ...resumenAbonos(p, abonos) })),
       saldo,
     );
-    return { ok: true, formas, vigente, pagos: ordenar(lista), hoy, saldo };
+    return { ok: true, formas, vigente, pagos: ordenar(lista), hoy, saldo, borradores };
   } catch (e) {
     (deps.log || console).error("[pagos] cobroDeCliente:", e?.message || e);
     return { ok: false, motivo: "No se pudo leer la forma de cobro. Intenta de nuevo." };

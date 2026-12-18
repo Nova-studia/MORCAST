@@ -10,11 +10,15 @@ import { MODALIDADES_COBRO, FORMAS_PAGO, dinero, plazoDe } from "@/lib/cobro.mjs
  * cuántas recolecciones por semana, factura, forma de pago y plazo.
  * Cambiarla guarda un renglón nuevo; el de antes queda en el historial.
  * Factura y plazo son los mismos de `clientes` (requiere_factura, dias_credito).
+ * El interruptor "automático" (db/036) va en cada renglón: se manda SIEMPRE,
+ * para que editar el monto no lo apague sin querer.
  *
  * `cobro` viene de cobroDeClienteAccion: { vigente, formas }.
  */
 
 const POR = { "por-recoleccion": "por recolección", semanal: "por semana", quincenal: "por quincena", mensual: "al mes" };
+
+const montoValido = (m) => Number(String(m ?? "").replace(/[$,\s]/g, "")) > 0;
 
 function fecha(iso) {
   return iso ? new Date(iso).toLocaleDateString("es-MX", { day: "numeric", month: "short", year: "numeric", timeZone: "America/Matamoros" }) : "";
@@ -40,6 +44,7 @@ export default function FichaFormaCobro({ cliente, cobro, puedeEditar, onCambio 
       recolecciones_semana: String(vigente?.recolecciones_semana ?? 1),
       forma_pago: vigente?.forma_pago || "cualquiera",
       nota: vigente?.nota || "",
+      automatico: vigente?.automatico === true,
       requiereFactura: factura,
       diasCredito: String(plazo),
     });
@@ -52,6 +57,7 @@ export default function FichaFormaCobro({ cliente, cobro, puedeEditar, onCambio 
       forma: {
         monto: forma.monto, modalidad: forma.modalidad,
         recolecciones_semana: Number(forma.recolecciones_semana), forma_pago: forma.forma_pago, nota: forma.nota,
+        automatico: forma.automatico === true,
       },
       requiereFactura: forma.requiereFactura,
       diasCredito: forma.diasCredito,
@@ -91,6 +97,8 @@ export default function FichaFormaCobro({ cliente, cobro, puedeEditar, onCambio 
           <dd style={{ margin: 0 }}>{factura ? "Sí (+16 % de IVA)" : "No"}</dd>
           <dt style={{ color: "var(--mc-gris)" }}>Forma de pago</dt>
           <dd style={{ margin: 0 }}>{FORMAS_PAGO[vigente.forma_pago]}</dd>
+          <dt style={{ color: "var(--mc-gris)" }}>Pago automático</dt>
+          <dd style={{ margin: 0 }}>{vigente.automatico ? "Sí: se arma solo al terminar cada periodo y queda por aprobar" : "No: el pago se genera a mano"}</dd>
           <dt style={{ color: "var(--mc-gris)" }}>Plazo para pagar</dt>
           <dd style={{ margin: 0 }}>{plazo > 0 ? `${plazo} días` : `${plazoDe(0)} días (sin crédito capturado)`}</dd>
           {vigente.nota && <>
@@ -145,6 +153,17 @@ export default function FichaFormaCobro({ cliente, cobro, puedeEditar, onCambio 
               <label htmlFor="fc-factura" style={{ margin: 0 }}>Requiere factura (+16 % de IVA)</label>
             </div>
           </div>
+          <div className="pt-campo" style={{ marginTop: "0.6rem", display: "flex", alignItems: "flex-start", gap: "0.5rem" }}>
+            <input id="fc-auto" type="checkbox" checked={forma.automatico} disabled={!montoValido(forma.monto)}
+              onChange={(e) => setForma({ ...forma, automatico: e.target.checked })} style={{ marginTop: "0.25rem" }} />
+            <label htmlFor="fc-auto" style={{ margin: 0 }}>
+              Armar el pago solo al terminar cada periodo
+              <span style={{ display: "block", color: "var(--mc-gris)", fontSize: "0.78rem" }}>
+                Queda en borrador en "Pagos por aprobar"; al cliente le llega hasta que lo apruebes.
+                {!montoValido(forma.monto) && " Primero escribe el monto."}
+              </span>
+            </label>
+          </div>
           <div className="pt-campo" style={{ marginTop: "0.6rem" }}>
             <label htmlFor="fc-nota">Nota interna (el cliente no la ve)</label>
             <input id="fc-nota" className="pt-input" maxLength={500} placeholder="Ej. paga los viernes en efectivo al chofer"
@@ -165,7 +184,7 @@ export default function FichaFormaCobro({ cliente, cobro, puedeEditar, onCambio 
           {verHistorial && (
             <div className="pt-tabla-wrap" style={{ marginTop: "0.5rem" }}>
               <table className="pt-tabla pt-tabla-compacta">
-                <thead><tr><th>Desde</th><th>Quién</th><th className="num">Monto</th><th>Cómo</th><th>Por semana</th></tr></thead>
+                <thead><tr><th>Desde</th><th>Quién</th><th className="num">Monto</th><th>Cómo</th><th>Por semana</th><th>Automático</th></tr></thead>
                 <tbody>
                   {formas.map((h) => (
                     <tr key={h.id}>
@@ -174,6 +193,7 @@ export default function FichaFormaCobro({ cliente, cobro, puedeEditar, onCambio 
                       <td className="num">{dinero(h.monto)}</td>
                       <td>{MODALIDADES_COBRO[h.modalidad]}</td>
                       <td>{h.recolecciones_semana}</td>
+                      <td>{h.automatico ? "Sí" : "No"}</td>
                     </tr>
                   ))}
                 </tbody>

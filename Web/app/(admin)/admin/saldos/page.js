@@ -21,6 +21,7 @@ import { haySupabaseNavegador } from "@/lib/supabase-navegador";
 import { etiquetaEstado } from "@/lib/estado-cliente.mjs";
 import { enlaceTemporal } from "@/lib/datos-archivos";
 import { pesos, fechaLarga, folioCorto } from "@/lib/portal-datos";
+import PagosPorAprobar from "@/components/admin/PagosPorAprobar";
 
 /** Los PDF no se pueden pintar con <img>: se abren en pestaña aparte. */
 const esPdf = (nombre) => String(nombre || "").toLowerCase().endsWith(".pdf");
@@ -134,6 +135,9 @@ export default function SaldosAdmin() {
           {errorAccion}
         </div>
       )}
+
+      {/* Pagos automáticos en borrador (db/036) */}
+      <PagosPorAprobar />
 
       {/* KPIs */}
       <div className="pt-grid pt-grid-3" style={{ marginBottom: "1.1rem" }}>

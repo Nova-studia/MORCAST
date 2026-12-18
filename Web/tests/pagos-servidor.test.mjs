@@ -386,3 +386,18 @@ test("cobroDeClienteCon dice cuánto de cada pago ya cubre su saldo a favor", as
   assert.equal(r.pagos[0].porPagar, 0);
   assert.equal(r.saldo, 840);
 });
+
+test("cobroDeClienteCon trae los borradores por aprobar del cliente (y no los de otros ni los resueltos)", async () => {
+  const sb = falso({
+    clientes: [CLIENTE], formas_cobro: [], movimientos_saldo: [],
+    borradores_pago: [
+      { id: "b1", cliente_id: "c1", estado: "por-aprobar", periodo_desde: "2026-11-01", periodo_hasta: "2026-11-30", monto: 1160 },
+      { id: "b2", cliente_id: "c1", estado: "descartado", periodo_desde: "2026-10-01", periodo_hasta: "2026-10-31", monto: 0 },
+      { id: "b3", cliente_id: "c2", estado: "por-aprobar", periodo_desde: "2026-11-01", periodo_hasta: "2026-11-30", monto: 9 },
+    ],
+  });
+  const { ctx } = contexto(sb);
+  const r = await cobroDeClienteCon(ctx, { clienteId: "c1" });
+  assert.equal(r.ok, true, r.motivo);
+  assert.deepEqual(r.borradores.map((b) => b.id), ["b1"]);
+});

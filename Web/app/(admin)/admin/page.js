@@ -18,6 +18,7 @@ import {
 import { listarCotizaciones } from "@/lib/datos-cotizaciones";
 import { kpisAdmin, cobranza12Meses } from "@/lib/datos-panel";
 import { pesos, fechaLarga, folioCorto } from "@/lib/portal-datos";
+import PagosPorAprobar from "@/components/admin/PagosPorAprobar";
 
 export default function PanelAdmin() {
   const [kpis, setKpis] = useState(ADMIN_KPIS);
@@ -51,6 +52,9 @@ export default function PanelAdmin() {
         <h1>Panel del negocio</h1>
         <p>Resumen de la operación de Morcast del Norte.</p>
       </div>
+
+      {/* Pagos automáticos esperando aprobación (db/036) */}
+      <PagosPorAprobar compacto />
 
       {/* KPIs */}
       <div className="pt-grid pt-grid-4" style={{ marginBottom: "1.1rem" }}>
