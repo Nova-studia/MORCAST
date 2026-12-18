@@ -1,4 +1,5 @@
 import { sinPruebasEnConsulta } from "./cuentas-prueba.js";
+import { pagosParaCliente, hoyEnReynosa } from "./web/cobro.mjs";
 import { idsCuentasPrueba } from "./cuentas-prueba-datos";
 
 /** Lista para `.not("cliente_id","in", …)`; vacía → un id que no existe. */
@@ -337,9 +338,34 @@ export async function miSaldo() {
   if (!data) return null;
   return {
     saldoActual: Number(data.saldo),
-    porPagar: Number(data.cargos),
+    // Cuenta corriente (db/035, 18-dic-2026): saldo negativo = lo que debe.
+    porPagar: Math.max(0, -Number(data.saldo)),
     porVerificar: Number(data.por_verificar),
   };
+}
+
+/**
+ * Pagos que la oficina le generó al cliente (18-dic-2026, db/035): sin
+ * cancelados, con su estado, lo abonado y lo que falta. Mismo cálculo que el
+ * portal (src/web/cobro.mjs es copia de la web). Nunca truena la pantalla.
+ */
+export async function misPagos() {
+  if (!haySupabase() || esCuentaDeMuestra()) return [];
+  try {
+    const [{ data: cargos, error: e1 }, { data: abonos, error: e2 }] = await Promise.all([
+      supabase.from("movimientos_saldo")
+        .select("id, folio, tipo, concepto, monto, pago_estado, fecha_limite, periodo_desde, periodo_hasta")
+        .eq("tipo", "cargo").not("pago_estado", "is", null).neq("pago_estado", "cancelado")
+        .order("fecha_limite", { ascending: true }).limit(50),
+      supabase.from("movimientos_saldo")
+        .select("id, tipo, monto, estado, pago_id")
+        .eq("tipo", "abono").not("pago_id", "is", null),
+    ]);
+    if (e1 || e2) return [];
+    return pagosParaCliente([...(cargos || []), ...(abonos || [])], hoyEnReynosa());
+  } catch {
+    return [];
+  }
 }
 
 export async function misMovimientos() {
@@ -414,7 +440,7 @@ export async function enlaceComprobante(ruta) {
  * subia a ningun lado: la cubeta quedaba vacia y quien aprobaba el dinero lo
  * hacia a ciegas. Igual que en la web, ahora se sube el archivo de verdad.
  */
-export async function reportarDeposito({ monto, banco, referencia, comprobante, notas }) {
+export async function reportarDeposito({ monto, banco, referencia, comprobante, notas, pagoId = null }) {
   if (!haySupabase()) return { ok: true, demo: true };
   // El depósito del revisor no sube comprobante ni entra a la bandeja de
   // depósitos por verificar de Morcast: se queda en la memoria de la sesión.
@@ -467,9 +493,16 @@ export async function reportarDeposito({ monto, banco, referencia, comprobante, 
     comprobante: rutaComprobante,
     comprobante_nombre: comprobante?.fileName || comprobante?.nombre || null,
     notas: notas || null,
+    // A qué pago corresponde (db/035): al aplicarse, ese pago queda pagado solo.
+    pago_id: pagoId || null,
   }).select("id");
 
-  if (error) return { ok: false, motivo: error.message };
+  if (error) {
+    if (/no es de tu empresa|ya no está pendiente/.test(error.message)) {
+      return { ok: false, motivo: "Ese pago ya no está pendiente. Vuelve a abrir la pantalla y elígelo otra vez." };
+    }
+    return { ok: false, motivo: error.message };
+  }
   // Un INSERT bloqueado por el RLS tampoco da error: no inserta nada y
   // responde 200. Se cuentan las filas devueltas.
   if (!data?.length) {

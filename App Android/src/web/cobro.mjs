@@ -1,0 +1,257 @@
+// COPIA de Web/lib/cobro.mjs (forma de cobro y pagos, 18-dic-2026). NO se edita aquí: se cambia en la web
+// y se vuelve a copiar; Web/tests/apps-copias.test.mjs avisa si se queda atrás.
+/**
+ * FORMA DE COBRO Y PAGOS — lógica pura (sin Next ni Supabase).
+ *
+ * Una "forma de cobro" dice cuánto se le cobra a un cliente, cada cuánto y
+ * cuántas recolecciones le hacen por semana. Un "pago" es un cargo de
+ * movimientos_saldo con fecha límite que la oficina le manda al cliente.
+ *
+ * Las fechas viajan como texto AAAA-MM-DD y se calculan en UTC para no
+ * depender de la zona del servidor; "hoy" es siempre el de Reynosa.
+ */
+import { IVA_FACTURA, redondear, leerMonto } from "./precios.mjs";
+
+export const MODALIDADES_COBRO = {
+  "por-recoleccion": "Por recolección",
+  semanal: "Semanal",
+  quincenal: "Quincenal",
+  mensual: "Mensual",
+};
+
+export const FORMAS_PAGO = {
+  transferencia: "Transferencia",
+  efectivo: "Efectivo",
+  cualquiera: "Transferencia o efectivo",
+};
+
+const MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",
+  "septiembre", "octubre", "noviembre", "diciembre"];
+const FECHA = /^(\d{4})-(\d{2})-(\d{2})$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const aDate = (iso) => {
+  const [, a, m, d] = FECHA.exec(iso);
+  return new Date(Date.UTC(+a, +m - 1, +d));
+};
+const aIso = (fecha) => fecha.toISOString().slice(0, 10);
+
+/** ¿Es una fecha AAAA-MM-DD que existe? */
+export function esFecha(iso) {
+  if (typeof iso !== "string" || !FECHA.test(iso)) return false;
+  return aIso(aDate(iso)) === iso;
+}
+
+/** La fecha de hoy en Reynosa (Vercel corre en UTC). */
+export function hoyEnReynosa(ahora = new Date()) {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Matamoros", year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(ahora);
+}
+
+export function sumarDias(iso, n) {
+  const f = aDate(iso);
+  f.setUTCDate(f.getUTCDate() + n);
+  return aIso(f);
+}
+
+const diasEntre = (desde, hasta) => Math.round((aDate(hasta) - aDate(desde)) / 86_400_000);
+
+/** Mismo día del mes siguiente (acotado al fin de mes) menos un día. */
+function finDeMes(desde) {
+  const f = aDate(desde);
+  const a = f.getUTCFullYear();
+  const m = f.getUTCMonth() + 1;
+  const ultimo = new Date(Date.UTC(a, m + 1, 0)).getUTCDate();
+  const sig = new Date(Date.UTC(a, m, Math.min(f.getUTCDate(), ultimo)));
+  return sumarDias(aIso(sig), -1);
+}
+
+/** "25 de diciembre de 2026" */
+export function fechaLarga(iso, { conAnio = true } = {}) {
+  if (!esFecha(iso)) return "";
+  const f = aDate(iso);
+  const base = `${f.getUTCDate()} de ${MESES[f.getUTCMonth()]}`;
+  return conAnio ? `${base} de ${f.getUTCFullYear()}` : base;
+}
+
+/** "1 al 18 de diciembre de 2026" · "11 de diciembre de 2026 al 10 de enero de 2027" */
+export function periodoLegible(desde, hasta) {
+  if (!esFecha(desde) || !esFecha(hasta)) return "";
+  if (desde === hasta) return fechaLarga(desde);
+  const [a1, m1] = desde.split("-");
+  const [a2, m2] = hasta.split("-");
+  if (a1 === a2 && m1 === m2) return `${Number(desde.slice(8))} al ${fechaLarga(hasta)}`;
+  if (a1 === a2) return `${fechaLarga(desde, { conAnio: false })} al ${fechaLarga(hasta)}`;
+  return `${fechaLarga(desde)} al ${fechaLarga(hasta)}`;
+}
+
+const formatoDinero = new Intl.NumberFormat("es-MX", { style: "currency", currency: "MXN" });
+/** 1624 → "$1,624.00" */
+export function dinero(n) {
+  return formatoDinero.format(Number(n) || 0);
+}
+
+export function validarFormaCobro({ modalidad, monto, recolecciones_semana, forma_pago, nota } = {}) {
+  if (!MODALIDADES_COBRO[modalidad]) return { ok: false, motivo: "Elige cómo se le cobra." };
+  const m = typeof monto === "number" ? { ok: monto >= 0 && monto < 10_000_000, valor: monto } : leerMonto(monto);
+  if (!m.ok) return { ok: false, motivo: "Escribe el monto con números, por ejemplo 1250 o 1,250.50." };
+  const r = Number(recolecciones_semana ?? 0);
+  if (!Number.isInteger(r) || r < 0 || r > 14) {
+    return { ok: false, motivo: "Las recolecciones por semana van de 0 a 14." };
+  }
+  if (!FORMAS_PAGO[forma_pago]) return { ok: false, motivo: "Elige la forma de pago." };
+  const n = String(nota ?? "").trim();
+  if (n.length > 500) return { ok: false, motivo: "La nota es muy larga (máximo 500 letras)." };
+  return { ok: true, limpio: { modalidad, monto: redondear(m.valor), recolecciones_semana: r, forma_pago, nota: n } };
+}
+
+/** La forma de cobro que vale en `en`: la más reciente que ya empezó. */
+export function formaVigente(renglones, en = new Date()) {
+  const t = en.getTime();
+  const validas = (renglones || []).filter((r) => new Date(r.vale_desde).getTime() <= t);
+  validas.sort((a, b) => new Date(b.vale_desde) - new Date(a.vale_desde) || new Date(b.creado) - new Date(a.creado));
+  return validas[0] || null;
+}
+
+/**
+ * Periodo que se propone cobrar: empieza el día siguiente al último pago (o el
+ * día 1 del mes) y dura lo natural de la modalidad; por recolección, hasta hoy.
+ */
+export function periodoPorDefecto({ modalidad, ultimoHasta, hoy }) {
+  const desde = esFecha(ultimoHasta) ? sumarDias(ultimoHasta, 1) : `${hoy.slice(0, 8)}01`;
+  if (modalidad === "semanal") return { desde, hasta: sumarDias(desde, 6) };
+  if (modalidad === "quincenal") return { desde, hasta: sumarDias(desde, 14) };
+  if (modalidad === "mensual") return { desde, hasta: finDeMes(desde) };
+  if (desde > hoy) return { desde: hoy, hasta: hoy };
+  return { desde, hasta: hoy };
+}
+
+/** Recolecciones completadas cuya fecha (confirmada, o pedida) cae en el periodo. */
+export function contarCompletadas(solicitudes, { desde, hasta }) {
+  const folios = (solicitudes || [])
+    .filter((s) => s.estado === "completada")
+    .filter((s) => {
+      const f = String(s.fecha_confirmada || s.fecha_pedida || "").slice(0, 10);
+      return f >= desde && f <= hasta;
+    })
+    .map((s) => s.folio);
+  return { cantidad: folios.length, folios };
+}
+
+export function totalesDe(subtotal, requiereFactura) {
+  const s = redondear(subtotal);
+  const iva = requiereFactura ? redondear(s * IVA_FACTURA) : 0;
+  return { subtotal: s, iva, total: redondear(s + iva) };
+}
+
+export function plazoDe(diasCredito) {
+  const d = Number(diasCredito) || 0;
+  return d > 0 ? d : 7;
+}
+
+export function proponerPago({ forma, requiereFactura, diasCredito, periodo, solicitudes, hoy, periodos = 1 }) {
+  const hechas = contarCompletadas(solicitudes, periodo);
+  const dias = diasEntre(periodo.desde, periodo.hasta) + 1;
+  const base = {
+    cantidad: hechas.cantidad,
+    folios: hechas.folios,
+    fechaLimite: sumarDias(hoy, plazoDe(diasCredito)),
+    concepto: `Servicio de recolección · ${periodoLegible(periodo.desde, periodo.hasta)}`,
+  };
+  if (!forma) {
+    return { modo: "manual", unitario: 0, esperadas: 0, ...base, ...totalesDe(0, requiereFactura) };
+  }
+  const unitario = Number(forma.monto) || 0;
+  const esperadas = Math.round((dias / 7) * (Number(forma.recolecciones_semana) || 0));
+  const porRecoleccion = forma.modalidad === "por-recoleccion";
+  const cantidad = porRecoleccion ? hechas.cantidad : Math.max(1, Number(periodos) || 1);
+  return {
+    modo: "calculado", unitario, esperadas, ...base, cantidad,
+    ...totalesDe(unitario * cantidad, requiereFactura),
+  };
+}
+
+/** Lo que manda la pantalla, revisado; IVA y total se recalculan aquí. */
+export function validarPago(entrada = {}, { requiereFactura, hoy }) {
+  const concepto = String(entrada.concepto ?? "").trim();
+  if (concepto.length < 3 || concepto.length > 200) return { ok: false, motivo: "Escribe el concepto del pago." };
+  const s = typeof entrada.subtotal === "number"
+    ? { ok: entrada.subtotal >= 0 && entrada.subtotal < 10_000_000, valor: entrada.subtotal }
+    : leerMonto(entrada.subtotal);
+  if (!s.ok || !(s.valor > 0)) return { ok: false, motivo: "El monto del pago debe ser mayor a cero." };
+  const { periodo_desde, periodo_hasta, fecha_limite, clave_envio } = entrada;
+  if (!esFecha(periodo_desde) || !esFecha(periodo_hasta)) return { ok: false, motivo: "Revisa las fechas del periodo." };
+  if (periodo_desde > periodo_hasta) return { ok: false, motivo: "El periodo termina antes de empezar." };
+  if (!esFecha(fecha_limite)) return { ok: false, motivo: "Revisa la fecha límite." };
+  if (fecha_limite < hoy) return { ok: false, motivo: "La fecha límite no puede ser antes de hoy." };
+  if (typeof clave_envio !== "string" || !UUID.test(clave_envio)) {
+    return { ok: false, motivo: "Vuelve a abrir el formulario e inténtalo otra vez." };
+  }
+  const t = totalesDe(s.valor, requiereFactura);
+  const detalle = entrada.detalle && typeof entrada.detalle === "object" ? entrada.detalle : {};
+  return {
+    ok: true,
+    limpio: {
+      concepto, subtotal: t.subtotal, iva: t.iva, monto: t.total,
+      periodo_desde, periodo_hasta, fecha_limite, clave_envio, detalle,
+    },
+  };
+}
+
+/** "pendiente" | "vencido" | "pagado" | "cancelado" | null si no es un pago. */
+export function estadoDePago(pago, hoy) {
+  if (!pago || pago.tipo !== "cargo" || !pago.pago_estado) return null;
+  if (pago.pago_estado === "pendiente" && pago.fecha_limite && pago.fecha_limite < hoy) return "vencido";
+  return pago.pago_estado;
+}
+
+export function resumenAbonos(pago, abonos) {
+  const abonado = redondear((abonos || [])
+    .filter((a) => a.pago_id === pago.id && a.estado === "aplicada")
+    .reduce((s, a) => s + Number(a.monto || 0), 0));
+  return { abonado, falta: Math.max(0, redondear(Number(pago.monto || 0) - abonado)) };
+}
+
+/** El primer pago vivo cuyo periodo se cruza con este (para avisar, no para bloquear). */
+export function traslapa({ desde, hasta }, pagos) {
+  return (pagos || []).find((p) => p.pago_estado && p.pago_estado !== "cancelado"
+    && p.periodo_desde && p.periodo_hasta && p.periodo_desde <= hasta && desde <= p.periodo_hasta) || null;
+}
+
+export function mensajePushPago({ id, total, fechaLimite }) {
+  return {
+    titulo: `Tienes un pago de ${dinero(total)}`,
+    cuerpo: `Vence el ${fechaLarga(fechaLimite, { conAnio: false })}. Toca para verlo y pagar.`,
+    datos: { tipo: "pago", id },
+  };
+}
+
+/** { cliente_id: cuántos pagos vencidos } para la pastilla de la lista de clientes. */
+export function vencidosPorCliente(filas, hoy) {
+  const r = {};
+  for (const f of filas || []) {
+    if (f.pago_estado === "pendiente" && f.fecha_limite && f.fecha_limite < hoy) r[f.cliente_id] = (r[f.cliente_id] || 0) + 1;
+  }
+  return r;
+}
+
+/**
+ * Los pagos como los ve el cliente (portal y apps): sin cancelados, con su
+ * estado (vencido incluido), lo abonado y lo que falta. `filas` trae los
+ * cargos-pago y los abonos ligados, tal como salen de movimientos_saldo.
+ * Primero los vivos (el que vence antes arriba), luego los pagados.
+ */
+export function pagosParaCliente(filas, hoy) {
+  const abonos = (filas || []).filter((f) => f.tipo === "abono" && f.pago_id);
+  const pagos = (filas || [])
+    .filter((f) => f.tipo === "cargo" && f.pago_estado && f.pago_estado !== "cancelado")
+    .map((f) => ({
+      id: f.id, folio: f.folio || "", concepto: f.concepto, total: redondear(Number(f.monto) || 0),
+      fecha_limite: f.fecha_limite, periodo_desde: f.periodo_desde || null, periodo_hasta: f.periodo_hasta || null,
+      estado: estadoDePago(f, hoy), ...resumenAbonos(f, abonos),
+    }));
+  const vivo = (p) => (p.estado === "pendiente" || p.estado === "vencido" ? 0 : 1);
+  return pagos.sort((a, b) => vivo(a) - vivo(b)
+    || (vivo(a) === 0 ? String(a.fecha_limite).localeCompare(String(b.fecha_limite)) : String(b.fecha_limite).localeCompare(String(a.fecha_limite))));
+}

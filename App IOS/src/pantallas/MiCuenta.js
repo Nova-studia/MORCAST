@@ -5,6 +5,7 @@ import { T } from "../tema";
 import { Tarjeta, TituloTarjeta, Boton } from "../ui";
 import CampoClave from "../CampoClave";
 import GafeteTelefono from "../GafeteTelefono";
+import ComoSeTeCobra from "../ComoSeTeCobra";
 import { abrirWhatsApp } from "../whatsapp";
 import { EMPRESA_COTIZACION } from "../cotizacion-datos";
 import {
@@ -212,6 +213,9 @@ export default function MiCuenta({ route, modo: modoProp }) {
               </Pressable>
             ) : null}
           </Tarjeta>
+
+          {/* 18-dic-2026: su forma de cobro, como en el portal. */}
+          <ComoSeTeCobra />
 
           <Tarjeta>
             <TituloTarjeta>Mis puntos de recolección</TituloTarjeta>

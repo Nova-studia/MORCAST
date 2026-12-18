@@ -4,14 +4,14 @@ import { Feather } from "@expo/vector-icons";
 import * as ImagePicker from "expo-image-picker";
 import * as Clipboard from "expo-clipboard";
 import { T } from "../tema";
-import { enHold, SIN_CIFRA } from "../estado-sistema";
 import { Tarjeta, TituloTarjeta, Badge, Boton, AvisoHold, AvisoPrecios } from "../ui";
 import { CUENTA, DATOS_DEPOSITO, BANCOS, RECARGAS, CLIENTE, pesos, fechaLarga, estatusInfo } from "../datos";
-import { miSaldo, misMovimientos, reportarDeposito, miEmpresa } from "../datos-remoto";
+import { miSaldo, misMovimientos, reportarDeposito, miEmpresa, misPagos } from "../datos-remoto";
+import { dinero, fechaLarga as fechaPago } from "../web/cobro.mjs";
 import { haySupabase } from "../supabase";
 import { BandaSuspendido } from "../TarjetaSoporte";
 
-export default function AgregarSaldo() {
+export default function AgregarSaldo({ route }) {
   const [monto, setMonto] = useState("");
   const [banco, setBanco] = useState(BANCOS[0]);
   // Se sugiere el RFC REAL de su empresa. El de `CLIENTE` es de ejemplo y
@@ -33,13 +33,18 @@ export default function AgregarSaldo() {
   const [cuenta, setCuenta] = useState(null);
   const [enviando, setEnviando] = useState(false);
   const [error, setError] = useState("");
+  // Pagos pendientes (18-dic-2026, db/035): el depósito se liga a uno y, al
+  // aplicarse, ese pago queda pagado solo.
+  const [pagos, setPagos] = useState([]);
+  const [pagoId, setPagoId] = useState("");
 
   // El RLS ya dejó fuera lo de otras empresas: no hace falta filtrar aquí.
   const recargar = () =>
-    Promise.all([misMovimientos(), miSaldo()])
-      .then(([movs, saldo]) => {
+    Promise.all([misMovimientos(), miSaldo(), misPagos().catch(() => [])])
+      .then(([movs, saldo, ps]) => {
         setRecargas((movs || []).filter((m) => m.tipo === "abono"));
         setCuenta(saldo);
+        setPagos((ps || []).filter((p) => p.estado === "pendiente" || p.estado === "vencido"));
       })
       .catch(() => setRecargas([]));
 
@@ -47,7 +52,19 @@ export default function AgregarSaldo() {
     let vivo = true;
     recargar().then(() => { if (!vivo) return; });
     return () => { vivo = false; };
-  }, []);
+  }, [route?.params?.recargar]);
+
+  // Viene de "Pagar" o de la notificación del pago: se elige ese pago y se
+  // prellena lo que falta.
+  const pagoPedido = route?.params?.pago || null;
+  useEffect(() => {
+    if (!pagoPedido) return;
+    const p = pagos.find((x) => x.id === pagoPedido);
+    if (!p) return;
+    setPagoId(p.id);
+    setMonto(String(p.falta));
+    setEnviada(false);
+  }, [pagoPedido, route?.params?.recargar, pagos]);
 
   const montoNum = Number(String(monto).replace(/[^\d.]/g, "")) || 0;
   const puede = montoNum > 0 && comprobante;
@@ -104,6 +121,7 @@ export default function AgregarSaldo() {
       banco,
       referencia,
       comprobante,
+      pagoId: pagoId || null,
     });
 
     if (!r.ok) {
@@ -116,6 +134,7 @@ export default function AgregarSaldo() {
     await recargar();
     setEnviada(true);
     setMonto("");
+    setPagoId("");
     setComprobante(null);
     setEnviando(false);
   };
@@ -135,7 +154,7 @@ export default function AgregarSaldo() {
         <Text style={s.saldoLbl}>Saldo a favor actual</Text>
         {/* Con base, si el saldo no llega se enseña 0, nunca el $18,450 de
             ejemplo (Inicio ya hacía esto; aquí faltaba). */}
-        <Text style={s.saldoVal}>{enHold() ? SIN_CIFRA : pesos((cuenta || (haySupabase() ? { saldoActual: 0 } : CUENTA)).saldoActual)}</Text>
+        <Text style={s.saldoVal}>{pesos(Math.max(0, (cuenta || (haySupabase() ? { saldoActual: 0 } : CUENTA)).saldoActual))}</Text>
       </View>
 
       {/* Datos de depósito */}
@@ -179,6 +198,24 @@ export default function AgregarSaldo() {
             <Feather name="check-circle" size={18} color={T.verdeClaro} />
             <Text style={s.exitoTxt}>Comprobante enviado. Quedó <Text style={{ fontWeight: "700" }}>por verificar</Text>; te avisaremos al aplicar el saldo.</Text>
           </View>
+        )}
+
+        {pagos.length > 0 && (
+          <>
+            <Text style={s.label}>¿A qué pago corresponde?</Text>
+            <View style={{ gap: 8 }}>
+              {[{ id: "", concepto: "Ninguno (saldo a favor)" }, ...pagos].map((p) => (
+                <Pressable key={p.id || "ninguno"} onPress={() => {
+                  setPagoId(p.id);
+                  if (p.id && !monto) setMonto(String(p.falta));
+                }} style={[s.chip, pagoId === p.id && s.chipOn]}>
+                  <Text style={[s.chipTxt, pagoId === p.id && s.chipTxtOn]}>
+                    {p.id ? `${p.concepto} · ${dinero(p.falta)} · ${p.estado === "vencido" ? "venció" : "vence"} el ${fechaPago(p.fecha_limite, { conAnio: false })}` : p.concepto}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          </>
         )}
 
         <Text style={s.label}>Monto depositado (MXN)</Text>
@@ -239,7 +276,7 @@ export default function AgregarSaldo() {
           return (
             <View key={r.id} style={[s.fila, i < recargas.length - 1 && s.filaBorde]}>
               <View style={{ flex: 1 }}>
-                <Text style={s.filaTit}>{enHold() ? SIN_CIFRA : pesos(r.monto)}</Text>
+                <Text style={s.filaTit}>{pesos(r.monto)}</Text>
                 <Text style={s.filaSub}>{fechaLarga(r.fecha)} · {r.banco}</Text>
               </View>
               <Badge clase={est.clase}>{est.texto}</Badge>

@@ -4,10 +4,11 @@ import { useFocusEffect } from "@react-navigation/native";
 import { Feather } from "@expo/vector-icons";
 import { T } from "../tema";
 import { IconoMenu } from "../iconos-menu";
-import { enHold, SIN_CIFRA } from "../estado-sistema";
+import { enHold } from "../estado-sistema";
 import { Tarjeta, TituloTarjeta, Badge, Boton, AvisoHold, AvisoPrecios } from "../ui";
 import { CUENTA, MOVIMIENTOS, SERVICIOS_CLIENTE, pesos, fechaLarga, estatusInfo } from "../datos";
-import { miSaldo, misMovimientos, leerMisServicios } from "../datos-remoto";
+import { miSaldo, misMovimientos, leerMisServicios, misPagos } from "../datos-remoto";
+import TarjetaPagos from "../TarjetaPagos";
 import { useMiEmpresa } from "../mi-empresa";
 import { haySupabase } from "../supabase";
 import AvisosCliente from "../AvisosCliente";
@@ -36,16 +37,20 @@ export default function Inicio({ navigation, route }) {
   const [errorServicios, setErrorServicios] = useState("");
   // Solo vale la respuesta de la ÚLTIMA lectura (volver dos veces seguidas
   // a la pestaña no deja que una respuesta vieja pise a la nueva).
+  // Pagos que la oficina le generó (18-dic-2026, db/035).
+  const [pagos, setPagos] = useState([]);
   const turno = useRef(0);
 
   const leer = useCallback(async () => {
     const n = ++turno.current;
-    const [sa, mo, se] = await Promise.all([
+    const [sa, mo, se, pa] = await Promise.all([
       miSaldo().catch(() => null),
       misMovimientos().catch(() => null),
       leerMisServicios({ conFotos: false }),
+      misPagos().catch(() => []),
     ]);
     if (n !== turno.current) return;
+    setPagos(pa || []);
     if (sa) setSaldo(sa);
     if (mo) setMovs(mo);
     if (se.ok) {
@@ -112,21 +117,24 @@ export default function Inicio({ navigation, route }) {
       <AvisosCliente recarga={vuelta} />
       <AvisoHold />
 
+      {/* Pagos que la oficina le generó (18-dic-2026): arriba del saldo. */}
+      <TarjetaPagos pagos={pagos} onPagar={(p) => navigation.navigate("Saldo", { pago: p.id, recargar: Date.now() })} />
+
       {/* Saldo */}
       <View style={s.saldo}>
         <Text style={s.saldoLbl}>Saldo a favor / crédito disponible</Text>
-        {/* MODO HOLD: mientras Morcast no este cobrando, del lado del
-            CLIENTE no se enseña ninguna cifra. Un cero se leeria como "no
-            debes nada" y eso todavia no lo sabemos. */}
-        <Text style={s.saldoMonto}>{enHold() ? SIN_CIFRA : pesos(cuenta.saldoActual)}</Text>
+        {/* Desde el 18-dic-2026 (decisión A de Andrei) el saldo se ve aunque
+            el Hold siga encendido: ya hay pagos generados por cliente. Si
+            debe, el saldo a favor es 0 y lo que debe va en "Por pagar". */}
+        <Text style={s.saldoMonto}>{pesos(Math.max(0, cuenta.saldoActual))}</Text>
         <View style={s.saldoFila}>
-          {enHold() ? (
-            <Text style={s.saldoInfo}>Sin cobros todavía</Text>
-          ) : (
+          {cuenta.limiteCredito > 0 ? (
             <>
               <Text style={s.saldoInfo}>Línea {pesos(cuenta.limiteCredito)}</Text>
               <Text style={s.saldoInfo}>{cuenta.diasCredito} días</Text>
             </>
+          ) : (
+            <Text style={s.saldoInfo}>Sube tu comprobante cuando pagues</Text>
           )}
         </View>
         <Boton onPress={() => navigation.navigate("Saldo")} style={{ marginTop: 14, backgroundColor: "#ffffff" }}>
@@ -141,7 +149,7 @@ export default function Inicio({ navigation, route }) {
       {/* KPIs */}
       <View style={s.kpis}>
         {/* Los mismos dibujos que las tarjetas del Panel del portal web. */}
-        <Kpi dibujo="por-pagar" etiqueta="Por pagar" valor={enHold() ? SIN_CIFRA : pesos(cuenta.porPagar)} />
+        <Kpi dibujo="por-pagar" etiqueta="Por pagar" valor={pesos(cuenta.porPagar)} />
         <Kpi dibujo="servicios" etiqueta="Servicios" valor={cargandoServicios ? "…" : sinLeerServicios ? "—" : String(completados.length)} />
         <Kpi dibujo="programados" etiqueta="Próximos" valor={cargandoServicios ? "…" : sinLeerServicios ? "—" : String(proximos.length)} />
       </View>
@@ -213,7 +221,7 @@ export default function Inicio({ navigation, route }) {
                 "sin cobros todavia" y aqui abajo aparece "+$30,000.00", la
                 misma pantalla se contradice. */}
             <Text style={[s.mov, { color: m.tipo === "abono" ? T.ok : T.error }]}>
-              {enHold() ? SIN_CIFRA : `${m.tipo === "abono" ? "+" : "−"}${pesos(m.monto)}`}
+              {`${m.tipo === "abono" ? "+" : "−"}${pesos(m.monto)}`}
             </Text>
           </View>
         ))}

@@ -27,9 +27,12 @@ import { esCuentaDeMuestra } from "./cuenta-muestra";
 export const HOLD = {
   activo: true,
   titulo: "Sistema en preparación",
+  // 18-dic-2026 (decisión A de Andrei): los pagos que la oficina genera a
+  // cada cliente, su saldo y sus movimientos SE MUESTRAN aunque el Hold siga
+  // encendido. El Hold queda solo para el cotizador y la lista de precios.
   motivo:
-    "Estamos cargando la operación y afinando la lista de precios. " +
-    "Todavía no se generan cobros.",
+    "Estamos afinando la lista general de precios. " +
+    "El cotizador estará disponible muy pronto.",
   desde: "2026-09-01",
 };
 

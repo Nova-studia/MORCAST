@@ -234,6 +234,12 @@ export const TEXTO_ACCION = {
   poner_peso_real: "Puso el peso real de una recolección",
   quitar_peso_real: "Quitó el peso real de una recolección",
   // Las anota la propia base (db/022), venga el cambio de la web, de la app
+  // 18-dic-2026: forma de cobro y pagos (db/035).
+  forma_cobro_guardada: "Cambió la forma de cobro de un cliente",
+  pago_generado: "Generó un pago a un cliente",
+  pago_reenviado: "Reenvió el aviso de un pago",
+  pago_marcado: "Marcó un pago como pagado",
+  pago_cancelado: "Canceló un pago",
   // o de una llamada directa a la API.
   db_insert: "Alta",
   db_update: "Cambio",
@@ -244,6 +250,7 @@ export const TEXTO_TABLA = {
   empleados: "empleado",
   gafetes: "gafete",
   movimientos_saldo: "movimiento de saldo",
+  formas_cobro: "forma de cobro",
   perfiles: "cuenta de acceso",
   roles: "rol",
   clientes: "cliente",

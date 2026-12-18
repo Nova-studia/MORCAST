@@ -31,6 +31,10 @@ export function destinoDeNotificacion(data, modo, ahora = Date.now()) {
   if (tipo === "aviso" && modo === "cliente") {
     return { pantalla: "TabsCliente", params: { screen: "Inicio" } };
   }
+  // 18-dic-2026: la oficina le generó un pago → Saldo, con ese pago elegido.
+  if (tipo === "pago" && modo === "cliente") {
+    return { pantalla: "TabsCliente", params: { screen: "Saldo", params: { pago: data.id ?? null, recargar: ahora } } };
+  }
   if (tipo === "recoleccion" && modo === "cliente") {
     return {
       pantalla: "TabsCliente",

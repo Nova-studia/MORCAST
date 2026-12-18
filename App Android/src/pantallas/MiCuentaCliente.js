@@ -4,6 +4,7 @@ import { Feather } from "@expo/vector-icons";
 import { T } from "../tema";
 import { Tarjeta, TituloTarjeta, Boton } from "../ui";
 import AvisoResultado from "../AvisoResultado";
+import ComoSeTeCobra from "../ComoSeTeCobra";
 import TarjetaSoporte, { AvisoSuspendido, TELEFONO_SOPORTE } from "../TarjetaSoporte";
 import { DatosYContrasena, estilosMiCuenta } from "./comun/MiCuenta";
 import { cuentaCliente, guardarDatosCliente } from "../datos-cliente-100";
@@ -135,6 +136,9 @@ export default function MiCuentaCliente() {
               </Pressable>
             </View>
           </Tarjeta>
+
+          {/* 18-dic-2026: su forma de cobro, como en el portal. */}
+          <ComoSeTeCobra />
 
           <Tarjeta>
             <TituloTarjeta>Mis puntos de recolección</TituloTarjeta>
