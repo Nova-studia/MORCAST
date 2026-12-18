@@ -131,7 +131,7 @@ export function dinero(n) {
   return formatoDinero.format(Number(n) || 0);
 }
 
-export function validarFormaCobro({ modalidad, monto, recolecciones_semana, forma_pago, nota } = {}) {
+export function validarFormaCobro({ modalidad, monto, recolecciones_semana, forma_pago, nota, automatico } = {}) {
   if (!MODALIDADES_COBRO[modalidad]) return { ok: false, motivo: "Elige cómo se le cobra." };
   const m = typeof monto === "number" ? { ok: monto >= 0 && monto < 10_000_000, valor: monto } : leerMonto(monto);
   if (!m.ok) return { ok: false, motivo: "Escribe el monto con números, por ejemplo 1250 o 1,250.50." };
@@ -142,7 +142,10 @@ export function validarFormaCobro({ modalidad, monto, recolecciones_semana, form
   if (!FORMAS_PAGO[forma_pago]) return { ok: false, motivo: "Elige la forma de pago." };
   const n = String(nota ?? "").trim();
   if (n.length > 500) return { ok: false, motivo: "La nota es muy larga (máximo 500 letras)." };
-  return { ok: true, limpio: { modalidad, monto: redondear(m.valor), recolecciones_semana: r, forma_pago, nota: n } };
+  return {
+    ok: true,
+    limpio: { modalidad, monto: redondear(m.valor), recolecciones_semana: r, forma_pago, nota: n, automatico: automatico === true },
+  };
 }
 
 /** La forma de cobro que vale en `en`: la más reciente que ya empezó. */
@@ -167,6 +170,57 @@ export function periodoPorDefecto({ modalidad, ultimoHasta, hoy }) {
 }
 
 /** Recolecciones completadas cuya fecha (confirmada, o pedida) cae en el periodo. */
+// ------------------------------------------------ pagos automáticos (db/036)
+// Mes vencido: el borrador de un periodo se arma cuando el periodo ya terminó.
+
+const porFecha = (a, b) => new Date(a.vale_desde) - new Date(b.vale_desde) || new Date(a.creado) - new Date(b.creado);
+
+/**
+ * Día 1 (hora de Reynosa) del mes en que el interruptor se prendió por última
+ * vez; null si la forma más reciente lo tiene apagado. Cambiar el monto con el
+ * interruptor prendido no mueve el inicio.
+ */
+export function inicioAutomatico(formas) {
+  const lista = [...(formas || [])].sort(porFecha);
+  if (!lista.length || lista.at(-1).automatico !== true) return null;
+  let i = lista.length - 1;
+  while (i > 0 && lista[i - 1].automatico === true) i--;
+  const dia = fechaDeInstante(lista[i].vale_desde);
+  return dia ? `${dia.slice(0, 8)}01` : null;
+}
+
+/** El periodo que sigue al último cobrado, nunca antes de `inicio`. */
+export function siguientePeriodoAuto({ modalidad, ultimoHasta, inicio }) {
+  const tras = esFecha(ultimoHasta) ? sumarDias(ultimoHasta, 1) : null;
+  const desde = tras && (!inicio || tras > inicio) ? tras : inicio;
+  if (modalidad === "semanal") return { desde, hasta: sumarDias(desde, 6) };
+  if (modalidad === "quincenal") return { desde, hasta: sumarDias(desde, 14) };
+  return { desde, hasta: finDeMes(desde) }; // mensual y por recolección: un mes
+}
+
+/** Los periodos ya terminados que faltan por armar (máximo `tope`). */
+export function periodosPorArmar({ modalidad, ultimoHasta, inicio, hoy, tope = 6 }) {
+  if (!esFecha(inicio) || !esFecha(hoy)) return [];
+  const lista = [];
+  let ultimo = ultimoHasta;
+  while (lista.length < tope) {
+    const p = siguientePeriodoAuto({ modalidad, ultimoHasta: ultimo, inicio });
+    if (!(p.hasta < hoy)) break;
+    lista.push(p);
+    ultimo = p.hasta;
+  }
+  return lista;
+}
+
+/** Hasta dónde ya se cobró o se armó: pagos no cancelados y borradores en cualquier estado. */
+export function ultimoHastaDe(pagos, borradores) {
+  const fechas = [
+    ...(pagos || []).filter((p) => p.pago_estado !== "cancelado").map((p) => p.periodo_hasta),
+    ...(borradores || []).map((b) => b.periodo_hasta),
+  ].filter(esFecha).sort();
+  return fechas.at(-1) || null;
+}
+
 export function contarCompletadas(solicitudes, { desde, hasta }) {
   const folios = (solicitudes || [])
     .filter((s) => s.estado === "completada")

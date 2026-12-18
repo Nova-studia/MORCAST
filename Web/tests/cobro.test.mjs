@@ -303,3 +303,65 @@ test("cruzarConSaldo: si no se pudo leer el saldo, no cubre nada (nunca esconde 
     assert.equal(p.porPagar, 1160, String(s));
   }
 });
+
+// ------------------------------------------------ pagos automáticos (036)
+import { inicioAutomatico, siguientePeriodoAuto, periodosPorArmar, ultimoHastaDe } from "../lib/cobro.mjs";
+
+const fc = (vale_desde, automatico, monto = 1000) =>
+  ({ modalidad: "mensual", monto, automatico, vale_desde, creado: vale_desde });
+
+test("validarFormaCobro conserva el interruptor automático (apagado si no viene)", () => {
+  const base = { modalidad: "mensual", monto: "1000", recolecciones_semana: 2, forma_pago: "cualquiera", nota: "" };
+  assert.equal(validarFormaCobro({ ...base, automatico: true }).limpio.automatico, true);
+  assert.equal(validarFormaCobro(base).limpio.automatico, false);
+});
+
+test("inicioAutomatico: el día 1 del mes en que se prendió por última vez", () => {
+  assert.equal(inicioAutomatico([fc("2026-12-18T18:00:00Z", true)]), "2026-12-01");
+  assert.equal(inicioAutomatico([fc("2026-12-18T18:00:00Z", false)]), null);
+  assert.equal(inicioAutomatico([
+    fc("2026-03-10T18:00:00Z", true), fc("2026-04-10T18:00:00Z", false), fc("2026-12-18T18:00:00Z", true),
+  ]), "2026-12-01");
+  // Cambiar el monto con el interruptor prendido no mueve el inicio.
+  assert.equal(inicioAutomatico([fc("2026-03-10T18:00:00Z", true), fc("2026-06-10T18:00:00Z", true, 1500)]), "2026-03-01");
+  // El día 1 a las 00:30 de Reynosa es todavía 31 en UTC−6… y al revés: se usa la hora de Reynosa.
+  assert.equal(inicioAutomatico([fc("2027-01-01T03:00:00Z", true)]), "2026-12-01");
+  assert.equal(inicioAutomatico([]), null);
+});
+
+test("siguientePeriodoAuto: mes, semana o quincena después del último, nunca antes del inicio", () => {
+  assert.deepEqual(siguientePeriodoAuto({ modalidad: "mensual", ultimoHasta: null, inicio: "2026-12-01" }),
+    { desde: "2026-12-01", hasta: "2026-12-31" });
+  assert.deepEqual(siguientePeriodoAuto({ modalidad: "mensual", ultimoHasta: "2027-01-10", inicio: "2026-12-01" }),
+    { desde: "2027-01-11", hasta: "2027-02-10" });
+  assert.deepEqual(siguientePeriodoAuto({ modalidad: "mensual", ultimoHasta: "2026-03-31", inicio: "2026-12-01" }),
+    { desde: "2026-12-01", hasta: "2026-12-31" });
+  assert.deepEqual(siguientePeriodoAuto({ modalidad: "semanal", ultimoHasta: "2026-12-06", inicio: "2026-12-01" }),
+    { desde: "2026-12-07", hasta: "2026-12-13" });
+  assert.deepEqual(siguientePeriodoAuto({ modalidad: "quincenal", ultimoHasta: null, inicio: "2026-12-01" }),
+    { desde: "2026-12-01", hasta: "2026-12-15" });
+  assert.deepEqual(siguientePeriodoAuto({ modalidad: "por-recoleccion", ultimoHasta: null, inicio: "2026-12-01" }),
+    { desde: "2026-12-01", hasta: "2026-12-31" });
+});
+
+test("periodosPorArmar: solo los que ya terminaron (mes vencido), con tope", () => {
+  const m = { modalidad: "mensual", ultimoHasta: null, inicio: "2026-12-01" };
+  assert.deepEqual(periodosPorArmar({ ...m, hoy: "2027-01-01" }), [{ desde: "2026-12-01", hasta: "2026-12-31" }]);
+  assert.deepEqual(periodosPorArmar({ ...m, hoy: "2026-12-31" }), []);
+  const s = { modalidad: "semanal", ultimoHasta: "2026-12-06", inicio: "2026-12-01" };
+  assert.equal(periodosPorArmar({ ...s, hoy: "2026-12-28" }).length, 3);
+  assert.equal(periodosPorArmar({ ...s, hoy: "2027-06-01" }).length, 6);
+  assert.equal(periodosPorArmar({ ...s, hoy: "2027-06-01", tope: 2 }).length, 2);
+  assert.deepEqual(periodosPorArmar({ ...m, inicio: null, hoy: "2027-01-01" }), []);
+});
+
+test("ultimoHastaDe: ignora pagos cancelados y cuenta borradores aunque estén descartados", () => {
+  const pagos = [
+    { periodo_hasta: "2026-10-31", pago_estado: "pagado" },
+    { periodo_hasta: "2026-12-31", pago_estado: "cancelado" },
+    { periodo_hasta: null, pago_estado: "pendiente" },
+  ];
+  assert.equal(ultimoHastaDe(pagos, []), "2026-10-31");
+  assert.equal(ultimoHastaDe(pagos, [{ periodo_hasta: "2026-11-30", estado: "descartado" }]), "2026-11-30");
+  assert.equal(ultimoHastaDe([], []), null);
+});
