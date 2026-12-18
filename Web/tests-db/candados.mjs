@@ -934,6 +934,92 @@ try {
 } catch (e) { console.log("  ✓ solo se guarda el hash del secreto (64 hex) →", e.message); }
 }
 
+console.log("\n28 · 035: forma de cobro y pagos");
+{
+const FC = `insert into public.formas_cobro (cliente_id, modalidad, monto, recolecciones_semana, forma_pago, nota, creado_por)
+            values ($1, 'por-recoleccion', 350, 2, 'efectivo', 'paga al chofer', $2)`;
+await debePasar("el dueño captura la forma de cobro", "dueno", FC, [cli1.id, U.dueno], 1);
+await debePasar("un admin CON permiso de precios también", "adminPrecios", FC, [cli1.id, U.adminPrecios], 1);
+await debeFallar("un admin SIN permiso de precios NO", "admin", FC, [cli1.id, U.admin]);
+await debeFallar("NO se firma a nombre de otro", "adminPrecios", FC, [cli1.id, U.dueno]);
+await debeFallar("nadie edita una forma de cobro (ni el dueño)", "dueno", `update public.formas_cobro set monto = 1`);
+await debeFallar("nadie la borra (ni el dueño)", "dueno", `delete from public.formas_cobro`);
+await debeFallar("el cliente NO lee la tabla (trae la nota interna)", "cliente", `select * from public.formas_cobro`);
+await debePasar("el cliente SÍ lee la suya por mi_forma_cobro()", "cliente", `select * from public.mi_forma_cobro()`, [], 1);
+const { rows: mfc } = await como("cliente", `select * from public.mi_forma_cobro()`);
+igual("mi_forma_cobro trae el monto y NO la nota", `${mfc[0]?.monto}/${"nota" in (mfc[0] || {})}`, "350.00/false");
+await debeFallar("la otra empresa no tiene forma de cobro (0 filas)", "otro", `select * from public.mi_forma_cobro()`);
+await debeFallar("anónimo NO llama mi_forma_cobro", "anon", `select * from public.mi_forma_cobro()`);
+await debeFallar("modalidad inventada NO entra", "dueno",
+  `insert into public.formas_cobro (cliente_id, modalidad, monto, creado_por) values ($1, 'diaria', 1, $2)`, [cli1.id, U.dueno]);
+await debeFallar("más de 14 recolecciones por semana NO", "dueno",
+  `insert into public.formas_cobro (cliente_id, modalidad, monto, recolecciones_semana, creado_por) values ($1, 'semanal', 1, 15, $2)`, [cli1.id, U.dueno]);
+
+const PAGO = `insert into public.movimientos_saldo (cliente_id, tipo, concepto, monto, estado, pago_estado, subtotal, iva,
+                fecha_limite, periodo_desde, periodo_hasta, clave_envio, enviado_por)
+              values ($1, 'cargo', 'Servicio de recolección', 1160, 'aplicada', 'pendiente', 1000, 160,
+                current_date + 7, current_date - 10, current_date, gen_random_uuid(), $2) returning id`;
+const saldoCargos = async () => (await como("dueno", `select cargos from public.saldos_clientes where cliente_id = $1`, [cli1.id])).rows[0].cargos;
+const cargosAntes = Number(await saldoCargos());
+await debePasar("el dueño genera un pago", "dueno", PAGO, [cli1.id, U.dueno], 1);
+await debePasar("un admin con sección clientes genera un pago", "admin", PAGO, [cli1.id, U.admin], 1);
+await debeFallar("con 'Solo rutas' NO genera pagos", "adminRutas", PAGO, [cli1.id, U.adminRutas]);
+await debeFallar("el cliente NO se genera un pago", "cliente", PAGO, [cli1.id, U.cliente]);
+const { rows: [p1] } = await db.query(PAGO, [cli1.id, U.dueno]);
+igual("los pagos cuentan como cargo en el saldo", Number(await saldoCargos()) - cargosAntes, 3480);
+await debeFallar("NADIE cambia el monto de un pago (ni el dueño)", "dueno",
+  `update public.movimientos_saldo set monto = 1 where id = $1`, [p1.id]);
+await debeFallar("ni lo pasa a otra empresa", "dueno",
+  `update public.movimientos_saldo set cliente_id = $2 where id = $1`, [p1.id, cli2.id]);
+await debeFallar("cancelar sin motivo NO", "dueno",
+  `update public.movimientos_saldo set pago_estado = 'cancelado' where id = $1`, [p1.id]);
+await debeFallar("un abono no lleva pago_estado", "dueno",
+  `insert into public.movimientos_saldo (cliente_id, tipo, concepto, monto, estado, pago_estado) values ($1,'abono','x',1,'aplicada','pendiente')`, [cli1.id]);
+const { rows: [viejo] } = await db.query(
+  `insert into public.movimientos_saldo (cliente_id, tipo, concepto, monto, estado) values ($1,'cargo','de antes',5,'aplicada') returning id`, [cli1.id]);
+await debeFallar("un cargo de antes NO se vuelve pago", "dueno",
+  `update public.movimientos_saldo set pago_estado = 'pendiente' where id = $1`, [viejo.id]);
+
+const ABONO = `insert into public.movimientos_saldo (cliente_id, tipo, concepto, monto, estado, pago_id)
+               values ($1, 'abono', 'Depósito', $2, 'por-verificar', $3) returning id`;
+await debeFallar("la otra empresa NO liga su depósito a un pago ajeno", "otro", ABONO, [cli2.id, 500, p1.id]);
+await debePasar("el cliente liga su depósito de $500 a su pago", "cliente", ABONO, [cli1.id, 500, p1.id], 1);
+const { rows: [a1] } = await db.query(`select id from public.movimientos_saldo where pago_id = $1 order by creado desc limit 1`, [p1.id]);
+await debeFallar("NADIE liga un cargo a un pago", "dueno",
+  `insert into public.movimientos_saldo (cliente_id, tipo, concepto, monto, estado, pago_id) values ($1,'cargo','x',1,'aplicada',$2)`, [cli1.id, p1.id]);
+await debePasar("el dueño aplica los $500", "dueno",
+  `update public.movimientos_saldo set estado = 'aplicada', verificado_por = $2 where id = $1`, [a1.id, U.dueno], 1);
+const estadoP1 = async () => (await db.query(`select pago_estado, pagado_por from public.movimientos_saldo where id = $1`, [p1.id])).rows[0];
+igual("con $500 de $1,160 sigue pendiente", (await estadoP1()).pago_estado, "pendiente");
+await debePasar("el cliente sube los $660 que faltan", "cliente", ABONO, [cli1.id, 660, p1.id], 1);
+const { rows: [a2] } = await db.query(`select id from public.movimientos_saldo where pago_id = $1 and monto = 660`, [p1.id]);
+await debePasar("el dueño los aplica", "dueno",
+  `update public.movimientos_saldo set estado = 'aplicada', verificado_por = $2 where id = $1`, [a2.id, U.dueno], 1);
+const trasPagar = await estadoP1();
+igual("cubierto, el pago queda pagado solo y anota quién", `${trasPagar.pago_estado}/${trasPagar.pagado_por === U.dueno}`, "pagado/true");
+await debeFallar("un pago pagado NO regresa a pendiente", "dueno",
+  `update public.movimientos_saldo set pago_estado = 'pendiente' where id = $1`, [p1.id]);
+await debeFallar("ni se cancela", "dueno",
+  `update public.movimientos_saldo set pago_estado = 'cancelado', cancelado_motivo = 'error' where id = $1`, [p1.id]);
+await debeFallar("ya pagado, no se le ligan más depósitos", "cliente", ABONO, [cli1.id, 10, p1.id]);
+
+const { rows: [p2] } = await db.query(PAGO, [cli1.id, U.dueno]);
+const antesCancelar = Number(await saldoCargos());
+await debePasar("el dueño cancela un pago con motivo", "dueno",
+  `update public.movimientos_saldo set pago_estado = 'cancelado', cancelado_motivo = 'mandado por error' where id = $1`, [p2.id], 1);
+igual("el pago cancelado deja de contar en el saldo", antesCancelar - Number(await saldoCargos()), 1160);
+await debeFallar("un cancelado NO revive", "dueno",
+  `update public.movimientos_saldo set pago_estado = 'pendiente' where id = $1`, [p2.id]);
+await debeFallar("NADIE borra un pago", "dueno", `delete from public.movimientos_saldo where id = $1`, [p2.id]);
+try {
+  await db.query(PAGO.replace("gen_random_uuid()", "$3"), [cli1.id, U.dueno, "33333333-3333-4333-8333-333333333333"]);
+  await db.query(PAGO.replace("gen_random_uuid()", "$3"), [cli1.id, U.dueno, "33333333-3333-4333-8333-333333333333"]);
+  fallas++; console.log("  ✖ entró dos veces el mismo envío (doble clic)");
+} catch (e) { console.log("  ✓ el mismo envío no entra dos veces →", e.message.slice(0, 70)); }
+const bFC = (await db.query(`select count(*)::int n from public.bitacora where tabla = 'formas_cobro'`)).rows[0].n;
+igual("capturar forma de cobro queda en la bitácora", bFC > 0, true);
+}
+
 try {
   await db.exec(fs.readFileSync(path.join(WEB, "db", "022-candados-de-seguridad.sql"), "utf8"));
   await db.exec(fs.readFileSync(path.join(WEB, "db", "023-operacion-ampliada.sql"), "utf8"));
@@ -947,7 +1033,8 @@ try {
   await db.exec(fs.readFileSync(path.join(WEB, "db", "031-folio-y-evidencia.sql"), "utf8"));
   await db.exec(fs.readFileSync(path.join(WEB, "db", "032-personal-gafetes.sql"), "utf8"));
   await db.exec(fs.readFileSync(path.join(WEB, "db", "033-entrar-con-gafete.sql"), "utf8"));
-  console.log("✓ 022 a 033 corren dos veces sin romperse");
+  await db.exec(fs.readFileSync(path.join(WEB, "db", "035-forma-de-cobro.sql"), "utf8"));
+  console.log("✓ 022 a 033 y 035 corren dos veces sin romperse");
 } catch (e) { fallas++; console.log("✖ 022 a 033 no son idempotentes:", e.message); }
 const { rows: [{ n: nTodoOtraVez }] } = await db.query(
   `select count(*)::int n from pg_policies where cmd = 'ALL' and qual like '%es_personal()%'`);
