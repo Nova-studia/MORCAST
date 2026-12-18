@@ -12,9 +12,9 @@ import {
 } from "@phosphor-icons/react/dist/ssr";
 import { pesos, fechaLarga } from "@/lib/portal-datos";
 import { DATOS_DEPOSITO, BANCOS, RESPONSABLE_RECARGAS, estadoRecarga } from "@/lib/recargas-datos";
-import { listarMovimientos, reportarDeposito, miSaldo } from "@/lib/datos-clientes";
+import { listarMovimientos, reportarDeposito, miSaldo, misPagos } from "@/lib/datos-clientes";
+import { dinero, fechaLarga as fechaLargaCobro } from "@/lib/cobro.mjs";
 import { clienteActual } from "@/lib/portal-sesion";
-import { enHold, HOLD } from "@/lib/estado-sistema";
 import AvisoPrecios from "@/components/AvisoPrecios";
 
 export default function AgregarSaldo() {
@@ -23,7 +23,10 @@ export default function AgregarSaldo() {
   // cliente de ejemplo, así que el cliente mandaba su depósito con el RFC de
   // otra empresa y Morcast no podía saber de quién era el dinero.
   const [refPropia, setRefPropia] = useState("");
-  const [form, setForm] = useState({ monto: "", banco: BANCOS[0], referencia: "" });
+  const [form, setForm] = useState({ monto: "", banco: BANCOS[0], referencia: "", pagoId: "" });
+  // Pagos pendientes (18-dic-2026): el depósito se liga a uno y, al
+  // aplicarse, ese pago queda pagado solo (db/035).
+  const [pagos, setPagos] = useState([]);
   const [archivo, setArchivo] = useState(null); // {archivo, nombre, url, esImagen}
   const [enviando, setEnviando] = useState(false);
   const [enviada, setEnviada] = useState(false);
@@ -35,10 +38,22 @@ export default function AgregarSaldo() {
 
   // No hace falta filtrar por empresa: el RLS ya dejó fuera lo de las demás.
   const recargar = () =>
-    Promise.all([listarMovimientos(), miSaldo()]).then(([movs, saldo]) => {
+    Promise.all([listarMovimientos(), miSaldo(), misPagos()]).then(([movs, saldo, ps]) => {
       setMisRecargas(movs.filter((m) => m.tipo === "abono"));
       setCuenta(saldo);
+      setPagos((ps || []).filter((p) => p.estado === "pendiente" || p.estado === "vencido"));
     });
+
+  // Si viene del botón "Pagar" (?pago=<id>), se elige ese pago y se prellena lo que falta.
+  const prellenado = useRef(false);
+  useEffect(() => {
+    if (prellenado.current || !pagos.length) return;
+    const id = new URLSearchParams(window.location.search).get("pago");
+    const p = id && pagos.find((x) => x.id === id);
+    if (!p) return;
+    prellenado.current = true;
+    setForm((f) => ({ ...f, pagoId: p.id, monto: String(p.falta) }));
+  }, [pagos]);
 
   useEffect(() => {
     let vivo = true;
@@ -93,6 +108,7 @@ export default function AgregarSaldo() {
       banco: form.banco,
       referencia: form.referencia,
       archivo: archivo.archivo,
+      pagoId: form.pagoId || null,
     });
     setEnviando(false);
 
@@ -108,7 +124,7 @@ export default function AgregarSaldo() {
     // guardado, no una copia optimista de lo que escribió.
     await recargar();
     setEnviada(true);
-    setForm({ monto: "", banco: BANCOS[0], referencia: refPropia });
+    setForm({ monto: "", banco: BANCOS[0], referencia: refPropia, pagoId: "" });
     if (archivo?.url) URL.revokeObjectURL(archivo.url); // libera el object URL al enviar
     setArchivo(null);
     if (inputRef.current) inputRef.current.value = "";
@@ -127,22 +143,15 @@ export default function AgregarSaldo() {
 
       {/* Saldo actual */}
       <div className="pt-grid pt-grid-2" style={{ "--pt-cols": "1fr 2fr", gap: "1.1rem", marginBottom: "1.1rem", alignItems: "stretch" }}>
-        {enHold() ? (
-          /* `alignSelf` propio: la rejilla estira a lo alto para la tarjeta de
-             saldo, y con el Hold ese hueco lo ocupaba un recuadro ambar de
-             tres renglones estirado a 290 px de alto, casi todo vacio. */
-          <p className="pt-nota-demo" style={{ alignSelf: "start" }}>
-            {HOLD.motivo} Tu saldo aparecerá aquí en cuanto empiece la facturación.
-          </p>
-        ) : (
-          <div className="pt-saldo">
-            <div className="pt-saldo-etiqueta">Saldo a favor actual</div>
-            <div className="pt-saldo-monto">{pesos(cuenta ? cuenta.saldoActual : 0)}</div>
-            <div className="pt-saldo-fila" style={{ marginTop: "0.6rem" }}>
-              <span>Por pagar {pesos(cuenta ? cuenta.porPagar : 0)}</span>
-            </div>
+        {/* Desde el 18-dic-2026 (decisión A de Andrei) el saldo se ve aunque
+            el Hold siga encendido: ya hay pagos generados por cliente. */}
+        <div className="pt-saldo">
+          <div className="pt-saldo-etiqueta">Saldo a favor actual</div>
+          <div className="pt-saldo-monto">{pesos(cuenta ? Math.max(0, cuenta.saldoActual) : 0)}</div>
+          <div className="pt-saldo-fila" style={{ marginTop: "0.6rem" }}>
+            <span>Por pagar {pesos(cuenta ? cuenta.porPagar : 0)}</span>
           </div>
-        )}
+        </div>
 
         {/* Datos de depósito */}
         <div className="pt-card" style={{ margin: 0 }}>
@@ -224,6 +233,23 @@ export default function AgregarSaldo() {
                 </select>
               </div>
             </div>
+            {pagos.length > 0 && (
+              <div className="pt-campo">
+                <label htmlFor="dep-pago">¿A qué pago corresponde?</label>
+                <select id="dep-pago" className="pt-input" value={form.pagoId}
+                  onChange={(e) => {
+                    const p = pagos.find((x) => x.id === e.target.value);
+                    setForm({ ...form, pagoId: e.target.value, monto: p && !form.monto ? String(p.falta) : form.monto });
+                  }}>
+                  <option value="">Ninguno (saldo a favor)</option>
+                  {pagos.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.concepto} · {dinero(p.falta)} · {p.estado === "vencido" ? "venció" : "vence"} el {fechaLargaCobro(p.fecha_limite, { conAnio: false })}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div className="pt-campo">
               <label>Referencia o folio de la operación</label>
               <input className="pt-input" value={form.referencia} onChange={(e) => setForm({ ...form, referencia: e.target.value })} placeholder="RFC, contrato o clave de rastreo" />

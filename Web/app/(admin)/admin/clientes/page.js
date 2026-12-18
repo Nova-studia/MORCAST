@@ -12,7 +12,6 @@ import { listarClientes, crearCliente } from "@/lib/datos-clientes";
 import { darAccesoACliente } from "@/app/acciones-alta-cliente";
 import { pesos, fechaLarga } from "@/lib/portal-datos";
 import { etiquetaEstado, loQueFalta, puedeRecibirAcceso } from "@/lib/estado-cliente.mjs";
-import { enHold } from "@/lib/estado-sistema";
 import { listarSectores } from "@/lib/datos-sectores";
 import SectorInsignia from "@/components/admin/SectorInsignia";
 import CajonPreciosCliente from "@/components/admin/CajonPreciosCliente";
@@ -236,14 +235,10 @@ export default function ClientesAdmin() {
                 <th>Cliente</th>
                 <th>Contacto</th>
                 <th>Plan</th>
-                {/* Saldo y Por pagar median 212px juntas y HOY dicen $0.00
-                    en los 43 clientes: no hay facturacion todavia y el
-                    sistema esta en Hold (lib/estado-sistema.js). Se funden
-                    en una sola columna y se ESCONDEN mientras dure el Hold
-                    -- no es una columna que se borro, es una que reaparece
-                    sola en cuanto entren los precios reales y se apague el
-                    interruptor. */}
-                {!enHold() && <th className="num">Saldo</th>}
+                {/* Saldo y Por pagar van fundidos en una columna. Desde el
+                    18-dic-2026 (decisión A de Andrei) se ven aunque el Hold
+                    siga encendido: ya hay pagos generados por cliente. */}
+                <th className="num">Saldo</th>
                 <th>Estatus</th>
                 <th>Desde</th>
                 <th style={{ textAlign: "center" }}>Acceso</th>
@@ -288,7 +283,7 @@ export default function ClientesAdmin() {
                     <span className="pt-recorte" style={{ color: "var(--mc-gris)", fontSize: "0.8rem" }} title={c.correo}>{c.correo}</span>
                   </td>
                   <td>{c.plan}</td>
-                  {!enHold() && (
+                  {(
                     <td className="num">
                       {/* Saldo a favor y por pagar son cosas distintas (uno
                           es lo que el cliente tiene, el otro lo que debe):
@@ -392,7 +387,7 @@ export default function ClientesAdmin() {
               ))}
               {filtroSector && !visibles.length && (
                 <tr>
-                  <td colSpan={enHold() ? 7 : 8} className="pt-vacio">
+                  <td colSpan={8} className="pt-vacio">
                     {filtroSector === "ninguno"
                       ? "Todos los clientes tienen sector."
                       : "Ningún cliente tiene puntos en ese sector. Si los sectores no tienen límites todavía, dibújalos en Rutas, sectores y puntos → Sectores."}

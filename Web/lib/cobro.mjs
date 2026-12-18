@@ -233,3 +233,23 @@ export function vencidosPorCliente(filas, hoy) {
   }
   return r;
 }
+
+/**
+ * Los pagos como los ve el cliente (portal y apps): sin cancelados, con su
+ * estado (vencido incluido), lo abonado y lo que falta. `filas` trae los
+ * cargos-pago y los abonos ligados, tal como salen de movimientos_saldo.
+ * Primero los vivos (el que vence antes arriba), luego los pagados.
+ */
+export function pagosParaCliente(filas, hoy) {
+  const abonos = (filas || []).filter((f) => f.tipo === "abono" && f.pago_id);
+  const pagos = (filas || [])
+    .filter((f) => f.tipo === "cargo" && f.pago_estado && f.pago_estado !== "cancelado")
+    .map((f) => ({
+      id: f.id, folio: f.folio || "", concepto: f.concepto, total: redondear(Number(f.monto) || 0),
+      fecha_limite: f.fecha_limite, periodo_desde: f.periodo_desde || null, periodo_hasta: f.periodo_hasta || null,
+      estado: estadoDePago(f, hoy), ...resumenAbonos(f, abonos),
+    }));
+  const vivo = (p) => (p.estado === "pendiente" || p.estado === "vencido" ? 0 : 1);
+  return pagos.sort((a, b) => vivo(a) - vivo(b)
+    || (vivo(a) === 0 ? String(a.fecha_limite).localeCompare(String(b.fecha_limite)) : String(b.fecha_limite).localeCompare(String(a.fecha_limite))));
+}

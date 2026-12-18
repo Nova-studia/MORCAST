@@ -9,6 +9,36 @@ import { cuentaClienteAccion, guardarDatosClienteAccion, eliminarMiCuentaAccion 
 import { cerrarSesion } from "@/lib/portal-sesion";
 import { enlaceWhatsApp } from "@/lib/datos";
 import { mensajeCambioFiscal, CONFIRMAR_ELIMINAR, confirmaEliminar } from "@/lib/cuenta-cliente.mjs";
+import { miFormaCobro } from "@/lib/datos-clientes";
+import { MODALIDADES_COBRO, FORMAS_PAGO, dinero, plazoDe } from "@/lib/cobro.mjs";
+
+const POR = { "por-recoleccion": "por recolección", semanal: "por semana", quincenal: "por quincena", mensual: "al mes" };
+
+/** "Cómo se te cobra" (18-dic-2026): la forma de cobro que capturó la oficina, sin su nota interna. */
+function ComoSeTeCobra({ forma }) {
+  if (!forma) return null;
+  const filas = [
+    ["Monto", `${dinero(forma.monto)} ${POR[forma.modalidad] || ""}${forma.requiere_factura ? " más IVA" : ""}`],
+    ["Cómo se cobra", MODALIDADES_COBRO[forma.modalidad]],
+    ["Recolecciones por semana", Number(forma.recolecciones_semana) === 0 ? "Cuando las pidas" : String(forma.recolecciones_semana)],
+    ["Forma de pago", FORMAS_PAGO[forma.forma_pago]],
+    ["Plazo para pagar", `${plazoDe(forma.dias_credito)} días`],
+    ["Factura", forma.requiere_factura ? "Sí (+16 % de IVA)" : "No"],
+  ];
+  return (
+    <div className="pt-card">
+      <div className="pt-card-head"><h2>Cómo se te cobra</h2></div>
+      <dl style={{ display: "grid", gridTemplateColumns: "max-content 1fr", gap: "0.35rem 1rem", margin: 0, fontSize: "0.92rem" }}>
+        {filas.map(([k, v]) => (
+          <div key={k} style={{ display: "contents" }}>
+            <dt style={{ color: "var(--mc-gris)" }}>{k}</dt>
+            <dd style={{ margin: 0 }}>{v}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
 
 /**
  * MI CUENTA DEL PORTAL (Entrega 4, 9-oct-2026).
@@ -42,10 +72,12 @@ export default function CuentaPortal() {
   const [avisoBorrar, setAvisoBorrar] = useState(null);
   const [borrando, setBorrando] = useState(false);
   const [intento, setIntento] = useState(0);
+  const [forma, setForma] = useState(null);
 
   useEffect(() => {
     let vivo = true;
     setError("");
+    miFormaCobro().then((f) => { if (vivo) setForma(f); }).catch(() => {});
     cuentaClienteAccion()
       .then((r) => {
         if (!vivo) return;
@@ -124,6 +156,7 @@ export default function CuentaPortal() {
           </div>
 
           <div style={{ display: "grid", gap: "1.1rem" }}>
+            <ComoSeTeCobra forma={forma} />
             <div className="pt-card">
               <div className="pt-card-head"><h2>Mis puntos de recolección</h2></div>
               {datos.puntos.length === 0 ? (

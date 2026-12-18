@@ -38,7 +38,9 @@ export async function kpisAdmin() {
     sinPruebasEnConsulta(supabase.from("saldos_clientes").select("cargos, saldo"), prueba),
   ]);
 
-  const porCobrar = (saldos.data || []).reduce((t, s) => t + Number(s.cargos || 0), 0);
+  // Lo que deben (db/035): la suma de los saldos negativos. Los cargos ya
+  // pagados no son "por cobrar".
+  const porCobrar = (saldos.data || []).reduce((t, s) => t + Math.max(0, -Number(s.saldo || 0)), 0);
 
   return {
     // Los ingresos del mes salen de la facturación, que todavía no vive en el
@@ -136,7 +138,8 @@ export async function resumenCliente({ lanzar = false } = {}) {
     contacto: cliente?.contacto || "",
     cuenta: {
       saldoActual: Number(saldo?.saldo ?? 0),
-      porPagar: Number(saldo?.cargos ?? 0),
+      // Cuenta corriente (db/035): saldo negativo = lo que debe.
+      porPagar: Math.max(0, -Number(saldo?.saldo ?? 0)),
       porVerificar: Number(saldo?.por_verificar ?? 0),
       limiteCredito: Number(cliente?.limite_credito ?? 0),
       diasCredito: Number(cliente?.dias_credito ?? 0),

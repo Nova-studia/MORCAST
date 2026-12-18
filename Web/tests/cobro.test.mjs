@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   MODALIDADES_COBRO, FORMAS_PAGO, hoyEnReynosa, sumarDias, validarFormaCobro, formaVigente,
   periodoPorDefecto, contarCompletadas, totalesDe, proponerPago, validarPago, estadoDePago,
-  resumenAbonos, traslapa, mensajePushPago, fechaLarga, dinero, vencidosPorCliente,
+  resumenAbonos, traslapa, mensajePushPago, fechaLarga, dinero, vencidosPorCliente, pagosParaCliente,
 } from "../lib/cobro.mjs";
 
 test("catálogos de modalidad y forma de pago", () => {
@@ -194,4 +194,19 @@ test("vencidosPorCliente cuenta solo pendientes con fecha límite pasada", () =>
     { cliente_id: "b", pago_estado: "pendiente", fecha_limite: "2026-12-18" },
     { cliente_id: "c", pago_estado: "pagado", fecha_limite: "2026-12-01" },
   ], "2026-12-18"), { a: 2 });
+});
+
+test("pagosParaCliente: sin cancelados, con estado, lo abonado y lo que falta; vivos primero", () => {
+  const filas = [
+    { id: "p1", folio: "MOV-1", tipo: "cargo", concepto: "Nov", monto: "900.00", pago_estado: "pagado", fecha_limite: "2026-11-20", periodo_desde: "2026-11-01", periodo_hasta: "2026-11-30" },
+    { id: "p2", folio: "MOV-2", tipo: "cargo", concepto: "Dic", monto: "1160.00", pago_estado: "pendiente", fecha_limite: "2026-12-25", periodo_desde: "2026-12-01", periodo_hasta: "2026-12-18" },
+    { id: "p3", folio: "MOV-3", tipo: "cargo", concepto: "Error", monto: "50.00", pago_estado: "cancelado", fecha_limite: "2026-12-25" },
+    { id: "p4", folio: "MOV-4", tipo: "cargo", concepto: "Oct", monto: "300.00", pago_estado: "pendiente", fecha_limite: "2026-12-10" },
+    { id: "a1", tipo: "abono", monto: "500.00", estado: "aplicada", pago_id: "p2" },
+  ];
+  const r = pagosParaCliente(filas, "2026-12-18");
+  assert.deepEqual(r.map((p) => p.id), ["p4", "p2", "p1"]);
+  assert.equal(r[0].estado, "vencido");
+  assert.deepEqual({ total: r[1].total, abonado: r[1].abonado, falta: r[1].falta, estado: r[1].estado }, { total: 1160, abonado: 500, falta: 660, estado: "pendiente" });
+  assert.equal(r[2].estado, "pagado");
 });

@@ -16,7 +16,7 @@ import { CLIENTES_ADMIN, USUARIOS_ADMIN } from "@/lib/admin-datos";
 import { sectoresDemoDeCliente } from "@/lib/datos-sectores";
 import { ordenarSectores } from "@/lib/sectores.mjs";
 import { filaClienteNuevo } from "@/lib/admin-app.mjs";
-import { hoyEnReynosa, vencidosPorCliente } from "@/lib/cobro.mjs";
+import { hoyEnReynosa, vencidosPorCliente, pagosParaCliente } from "@/lib/cobro.mjs";
 
 const ROLES_LEGIBLES = {
   dueno: "Dueño",
@@ -217,7 +217,8 @@ export async function miSaldo() {
   if (!data) return null;
   return {
     saldoActual: Number(data.saldo),
-    porPagar: Number(data.cargos),
+    // Cuenta corriente (db/035): saldo negativo = lo que debe.
+    porPagar: Math.max(0, -Number(data.saldo)),
     porVerificar: Number(data.por_verificar),
   };
 }
@@ -227,7 +228,7 @@ export async function miSaldo() {
  * aumentarse el saldo solo. La política de RLS lo obliga aunque se manipule
  * la llamada.
  */
-export async function reportarDeposito({ monto, banco, referencia, archivo, notas }) {
+export async function reportarDeposito({ monto, banco, referencia, archivo, notas, pagoId = null }) {
   if (!haySupabaseNavegador()) return { ok: true, demo: true };
 
   const supabase = supabaseNavegador();
@@ -283,10 +284,16 @@ export async function reportarDeposito({ monto, banco, referencia, archivo, nota
     comprobante,
     comprobante_nombre: archivo?.name || null,
     notas: notas || null,
+    // A qué pago corresponde (db/035). La base revisa que sea un pago
+    // pendiente de SU empresa; al aplicarse, el pago queda pagado solo.
+    pago_id: pagoId || null,
   }).select("id");
 
   if (error) {
     console.error("[saldos] No se pudo reportar:", error.message);
+    if (/no es de tu empresa|ya no está pendiente/.test(error.message)) {
+      return { ok: false, motivo: "Ese pago ya no está pendiente. Recarga la página y vuelve a elegirlo." };
+    }
     return { ok: false, motivo: error.message };
   }
   // Un INSERT bloqueado por RLS tampoco da error: no inserta nada y responde
@@ -409,4 +416,44 @@ export async function listarRoles() {
     return [];
   }
   return data || [];
+}
+
+/* ==================================================================== */
+/* PAGOS DEL CLIENTE (18-dic-2026, db/035)                              */
+/* ==================================================================== */
+
+/**
+ * Los pagos que la oficina le generó al cliente (sin cancelados), con su
+ * estado, lo abonado y lo que falta. El RLS solo deja ver los de su empresa.
+ */
+export async function misPagos({ lanzar = false } = {}) {
+  if (!haySupabaseNavegador()) return [];
+  const supabase = supabaseNavegador();
+  const [{ data: cargos, error: e1 }, { data: abonos, error: e2 }] = await Promise.all([
+    supabase.from("movimientos_saldo")
+      .select("id, folio, tipo, concepto, monto, pago_estado, fecha_limite, periodo_desde, periodo_hasta")
+      .eq("tipo", "cargo").not("pago_estado", "is", null).neq("pago_estado", "cancelado")
+      .order("fecha_limite", { ascending: true }).limit(50),
+    supabase.from("movimientos_saldo")
+      .select("id, tipo, monto, estado, pago_id")
+      .eq("tipo", "abono").not("pago_id", "is", null),
+  ]);
+  const fallo = e1 || e2;
+  if (fallo) {
+    console.error("[pagos] No se pudieron leer:", fallo.message);
+    if (lanzar) throw new Error("No se pudieron cargar tus pagos. Revisa tu conexión.");
+    return [];
+  }
+  return pagosParaCliente([...(cargos || []), ...(abonos || [])], hoyEnReynosa());
+}
+
+/** Cómo se le cobra al cliente (sin la nota interna), o null si no hay. */
+export async function miFormaCobro() {
+  if (!haySupabaseNavegador()) return null;
+  const { data, error } = await supabaseNavegador().rpc("mi_forma_cobro");
+  if (error) {
+    console.error("[pagos] No se pudo leer la forma de cobro:", error.message);
+    return null;
+  }
+  return (Array.isArray(data) ? data[0] : data) || null;
 }

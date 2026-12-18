@@ -16,3 +16,10 @@ test("el Hold nunca se enciende sin decir por que", () => {
       "HOLD.desde debe ser una fecha AAAA-MM-DD");
   }
 });
+
+// 18-dic-2026 (decisión A de Andrei): con el Hold encendido YA se generan
+// pagos; el Hold solo cubre el cotizador y la lista general de precios.
+test("el Hold ya no dice que no se generan cobros", () => {
+  assert.doesNotMatch(HOLD.motivo, /no se generan cobros/i);
+  assert.match(HOLD.motivo, /cotizador/i);
+});

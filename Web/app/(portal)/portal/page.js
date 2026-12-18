@@ -32,6 +32,8 @@ import AvisosCliente from "@/components/AvisosCliente";
 import AvisoPrecios from "@/components/AvisoPrecios";
 import ErrorCarga from "@/components/portal/ErrorCarga";
 import TarjetaSoporte from "@/components/portal/TarjetaSoporte";
+import TarjetaPagos from "@/components/portal/TarjetaPagos";
+import { misPagos } from "@/lib/datos-clientes";
 
 /** Estados que el cliente ve como "todavía va a pasar". */
 const PENDIENTES = ["solicitada", "confirmada", "en-ruta"];
@@ -42,6 +44,7 @@ export default function PanelPortal() {
   const [resumen, setResumen] = useState(null);
   const [solicitudes, setSolicitudes] = useState(null);
   const [servicios, setServicios] = useState(null);
+  const [pagos, setPagos] = useState([]);
   const [cargando, setCargando] = useState(true);
   const [errorCarga, setErrorCarga] = useState("");
   const [intento, setIntento] = useState(0);
@@ -58,6 +61,8 @@ export default function PanelPortal() {
   useEffect(() => {
     let vivo = true;
     setErrorCarga("");
+    // Los pagos van aparte: si fallan, el resto de la pantalla no espera.
+    misPagos().then((p) => { if (vivo) setPagos(p); }).catch(() => {});
     Promise.allSettled([
       resumenCliente({ lanzar: true }),
       listarSolicitudes({ lanzar: true }),
@@ -175,6 +180,9 @@ export default function PanelPortal() {
       {errorCarga && <ErrorCarga mensaje={errorCarga} onReintentar={() => setIntento((n) => n + 1)} />}
       <AvisosCliente />
 
+      {/* Pagos que la oficina le generó (18-dic-2026): arriba del saldo. */}
+      <TarjetaPagos pagos={pagos} />
+
       {/* Saldo + KPIs */}
       {/* ⚠️ Las proporciones van en CSS (`.pt-panel-resumen`), NO en un
           `style` en linea. El estilo en linea LE GANA A LA MEDIA QUERY, asi
@@ -184,23 +192,24 @@ export default function PanelPortal() {
       <div className="pt-grid pt-panel-resumen">
         <div className="pt-saldo">
           <div className="pt-saldo-etiqueta">Saldo a favor / crédito disponible</div>
-          <div className="pt-saldo-monto">{enHold() ? "—" : pesos(cuenta.saldoActual)}</div>
-          {/* La barra de uso de crédito es un porcentaje de dos cifras que
-              todavía no existen: en Hold no hay nada que medir, así que se
-              quita en vez de enseñar una barra llena o vacía sin sentido. */}
-          {!enHold() && (
+          {/* Desde el 18-dic-2026 (decisión A de Andrei) el saldo se ve aunque
+              el Hold siga encendido: ya hay pagos generados por cliente. Si
+              debe, el saldo a favor es 0 y lo que debe va en "Por pagar". */}
+          <div className="pt-saldo-monto">{pesos(Math.max(0, cuenta.saldoActual))}</div>
+          {/* La barra de uso de crédito solo tiene sentido con una línea de crédito. */}
+          {cuenta.limiteCredito > 0 && (
             <div className="pt-saldo-barra">
               <span style={{ width: `${100 - usoCredito}%` }} />
             </div>
           )}
           <div className="pt-saldo-fila">
-            {enHold() ? (
-              <span>Sin cobros todavía</span>
-            ) : (
+            {cuenta.limiteCredito > 0 ? (
               <>
                 <span>Línea de crédito {pesos(cuenta.limiteCredito)}</span>
                 <span>{cuenta.diasCredito} días</span>
               </>
+            ) : (
+              <span>{cuenta.porVerificar > 0 ? `${pesos(cuenta.porVerificar)} en revisión` : "Sube tu comprobante cuando pagues"}</span>
             )}
           </div>
           <Link href="/portal/agregar-saldo" prefetch={false} className="mc-btn mc-btn-verde" style={{ marginTop: "1rem", width: "100%", justifyContent: "center", padding: "0.6rem" }}>
@@ -212,13 +221,11 @@ export default function PanelPortal() {
           <div className="pt-stat">
             <div className="pt-stat-icono desnudo"><IconoAnimado nombre="por-pagar" tam={44} /></div>
             <div className="pt-stat-etiqueta">Por pagar</div>
-            <div className="pt-stat-valor">{enHold() ? "—" : pesos(cuenta.porPagar)}</div>
+            <div className="pt-stat-valor">{pesos(cuenta.porPagar)}</div>
             <div className="pt-stat-sub">
-              {enHold()
-                ? "Sin cobros todavía"
-                : real
-                  ? (cuenta.diasCredito ? `Crédito a ${cuenta.diasCredito} días` : "Pago de contado")
-                  : `Corte: ${fechaLarga(CUENTA.proximoCorte)}`}
+              {real
+                ? (cuenta.porPagar > 0 ? "Revisa tus pagos pendientes" : "Estás al corriente")
+                : `Corte: ${fechaLarga(CUENTA.proximoCorte)}`}
             </div>
           </div>
           <div className="pt-stat">
