@@ -504,6 +504,33 @@ Cada pago sale como **Pendiente**, **Vencido** (pasó la fecha límite), **Pagad
 **Marcar pagado** y **Cancelar** solo los puede hacer quien tiene el permiso de **Precios**
 (igual que aplicar saldos). Generar y reenviar avisos, cualquiera con acceso a Clientes.
 
+### Pagos automáticos (en borrador)
+
+Para que no haya que acordarse de a quién cobrarle, en **Forma de cobro → Editar** prende
+**Armar el pago solo al terminar cada periodo**. Se cobra **mes vencido**: primero se da el
+servicio y después se cobra.
+
+- Cada mañana (6 am) el sistema revisa a los clientes con la casilla prendida. Si su periodo ya
+  terminó, le arma el pago con el mismo cálculo de **Generar pago**: el de diciembre sale el
+  1 de enero; a los semanales, cada semana.
+- El pago queda en **borrador**: el cliente **no** lo ve y su saldo no cambia. A la oficina le
+  llega una notificación y un correo: "Hay N pagos por aprobar".
+- Los borradores salen en **Saldos de clientes → Pagos por aprobar**, en el **Panel** y en la
+  ficha del cliente. **Revisar y aprobar** abre el cuadro de **Generar pago** ya lleno: corrige
+  el monto si hace falta y dale **Aprobar y mandar**; al cliente le llega igual que un pago
+  normal. **Descartar** pide un motivo y no se cobra nada.
+- Si la forma de cobro cambió después de armar el borrador, el cuadro lo avisa y propone el
+  monto nuevo.
+- A un cliente **por recolección** que no tuvo recolecciones en el periodo no se le arma nada
+  que aprobar.
+- Si apagas la casilla y la vuelves a prender meses después, no se cobran los meses en que
+  estuvo apagada. Apagarla no borra los borradores que ya estaban.
+- Si cancelas un pago que salió de un borrador, el sistema no lo vuelve a armar: se cobra a mano
+  con **Generar pago**.
+
+Prender o apagar la casilla, quien tiene el permiso de **Precios**. Aprobar y descartar, quien
+puede usar **Generar pago** (acceso a Clientes).
+
 ### Suspender, dar de baja, reactivar y eliminar
 
 | Botón | Qué pasa |
