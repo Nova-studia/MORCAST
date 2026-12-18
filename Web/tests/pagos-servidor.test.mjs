@@ -4,63 +4,7 @@ import {
   cobroDeClienteCon, prepararPagoCon, generarPagoCon, reenviarAvisoPagoCon, marcarPagadoCon, cancelarPagoCon,
   guardarFormaCobroCon,
 } from "../lib/pagos-servidor.mjs";
-
-/**
- * Supabase falso con tablas en memoria. Entiende los filtros que usa
- * pagos-servidor (eq, neq, in, gte, lte, is/not is null) y deja inyectar
- * errores por "tabla:op".
- */
-function falso(tablas = {}, errores = {}) {
-  const db = Object.fromEntries(Object.entries(tablas).map(([t, filas]) => [t, filas.map((f) => ({ ...f }))]));
-  const ops = [];
-  let n = 0;
-  const cadena = (tabla, op, valor) => {
-    const filtros = [];
-    const q = {
-      eq(c, v) { filtros.push((f) => f[c] === v); return this; },
-      neq(c, v) { filtros.push((f) => f[c] !== v); return this; },
-      in(c, v) { filtros.push((f) => v.includes(f[c])); return this; },
-      gte(c, v) { filtros.push((f) => f[c] >= v); return this; },
-      lte(c, v) { filtros.push((f) => f[c] <= v); return this; },
-      is(c, v) { filtros.push((f) => (f[c] ?? null) === v); return this; },
-      not(c, o, v) { filtros.push((f) => (f[c] ?? null) !== v); return this; },
-      order() { return this; },
-      limit() { return this; },
-      select() { this._devolver = true; return this; },
-      maybeSingle() { this._uno = true; return this; },
-      single() { this._uno = true; this._estricto = true; return this; },
-      then(ok, mal) {
-        ops.push(`${tabla}:${op}`);
-        const err = errores[`${tabla}:${op}`];
-        if (err) return Promise.resolve({ data: null, error: { message: err } }).then(ok, mal);
-        db[tabla] ||= [];
-        const pasa = (f) => filtros.every((fn) => fn(f));
-        let filas;
-        if (op === "select") filas = db[tabla].filter(pasa);
-        else if (op === "insert") {
-          const nuevas = (Array.isArray(valor) ? valor : [valor]).map((v) => ({ id: `nuevo-${++n}`, creado: "2026-12-18T18:00:00Z", ...v }));
-          db[tabla].push(...nuevas);
-          filas = nuevas;
-        } else if (op === "update") {
-          filas = db[tabla].filter(pasa);
-          for (const f of filas) Object.assign(f, valor);
-        }
-        const data = this._uno ? (filas[0] ?? null) : filas;
-        const error = this._estricto && !filas.length ? { message: "no rows" } : null;
-        return Promise.resolve({ data, error }).then(ok, mal);
-      },
-    };
-    return q;
-  };
-  return {
-    db, ops,
-    from: (t) => ({
-      select: () => cadena(t, "select"),
-      update: (v) => cadena(t, "update", v),
-      insert: (v) => cadena(t, "insert", v),
-    }),
-  };
-}
+import { falso } from "./_supabase-falso.mjs";
 
 const CLAVE = "3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b";
 const ENTRADA = {

@@ -240,6 +240,10 @@ export const TEXTO_ACCION = {
   pago_reenviado: "Reenvió el aviso de un pago",
   pago_marcado: "Marcó un pago como pagado",
   pago_cancelado: "Canceló un pago",
+  // 18-dic-2026: pagos automáticos en borrador (db/036).
+  borrador_aprobado: "Aprobó un pago automático",
+  borrador_descartado: "Descartó un pago automático",
+  borradores_armados: "Se armaron pagos automáticos por aprobar",
   // o de una llamada directa a la API.
   db_insert: "Alta",
   db_update: "Cambio",
@@ -251,6 +255,7 @@ export const TEXTO_TABLA = {
   gafetes: "gafete",
   movimientos_saldo: "movimiento de saldo",
   formas_cobro: "forma de cobro",
+  borradores_pago: "pago automático",
   perfiles: "cuenta de acceso",
   roles: "rol",
   clientes: "cliente",

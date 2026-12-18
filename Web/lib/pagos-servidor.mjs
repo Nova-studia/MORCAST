@@ -16,7 +16,7 @@
 import {
   hoyEnReynosa, formaVigente, periodoPorDefecto, proponerPago, validarPago, estadoDePago,
   resumenAbonos, traslapa, mensajePushPago, periodoLegible, sumarDias, FORMAS_PAGO, validarFormaCobro,
-  pagosParaCliente, cruzarConSaldo, saldoDeMovimientos,
+  pagosParaCliente, cruzarConSaldo, saldoDeMovimientos, totalesDe,
 } from "./cobro.mjs";
 
 export const COLUMNAS_PAGO = "id, folio, cliente_id, tipo, concepto, monto, subtotal, iva, estado, pago_estado, "
@@ -25,7 +25,7 @@ export const COLUMNAS_PAGO = "id, folio, cliente_id, tipo, concepto, monto, subt
 
 const SIN_AVISO = "No se avisó: el cliente no tiene correo ni app.";
 
-const hoyDe = (deps) => hoyEnReynosa(deps.ahora ? deps.ahora() : new Date());
+export const hoyDe = (deps) => hoyEnReynosa(deps.ahora ? deps.ahora() : new Date());
 const ahoraIso = (deps) => (deps.ahora ? deps.ahora() : new Date()).toISOString();
 
 async function leerCliente(sb, clienteId) {
@@ -63,7 +63,7 @@ async function movimientosDe(sb, clienteId) {
 
 async function formasDe(sb, clienteId) {
   const { data, error } = await sb.from("formas_cobro")
-    .select("id, cliente_id, modalidad, monto, recolecciones_semana, forma_pago, nota, vale_desde, creado, creado_por, creador:perfiles(nombre)")
+    .select("id, cliente_id, modalidad, monto, recolecciones_semana, forma_pago, nota, automatico, vale_desde, creado, creado_por, creador:perfiles(nombre)")
     .eq("cliente_id", clienteId).order("vale_desde", { ascending: false });
   if (error) throw new Error(error.message);
   return data || [];
@@ -110,16 +110,28 @@ export async function cobroDeClienteCon({ sb, deps }, { clienteId }) {
   }
 }
 
-export async function prepararPagoCon({ sb, deps }, { clienteId }) {
+export async function prepararPagoCon({ sb, deps }, { clienteId, borradorId = null }) {
   try {
     const hoy = hoyDe(deps);
     const cliente = await leerCliente(sb, clienteId);
     if (!cliente) return { ok: false, motivo: "No encontramos ese cliente." };
     const [formas, pagos] = await Promise.all([formasDe(sb, clienteId), pagosDe(sb, clienteId)]);
     const forma = formaVigente(formas, deps.ahora ? deps.ahora() : new Date());
+    // Aprobar un borrador (db/036): su periodo manda.
+    let borrador = null;
+    if (borradorId) {
+      const { data, error: eb } = await sb.from("borradores_pago")
+        .select("id, cliente_id, periodo_desde, periodo_hasta, modalidad, subtotal, iva, monto, recolecciones, detalle, estado, creado")
+        .eq("id", borradorId).eq("cliente_id", clienteId).maybeSingle();
+      if (eb) throw new Error(eb.message);
+      if (!data || data.estado !== "por-aprobar") return { ok: false, motivo: "Ese borrador ya no está por aprobar." };
+      borrador = data;
+    }
     const vivos = pagos.filter((p) => p.pago_estado !== "cancelado" && p.periodo_hasta);
     const ultimoHasta = vivos.map((p) => p.periodo_hasta).sort().at(-1) || null;
-    const periodo = periodoPorDefecto({ modalidad: forma?.modalidad || "por-recoleccion", ultimoHasta, hoy });
+    const periodo = borrador
+      ? { desde: borrador.periodo_desde, hasta: borrador.periodo_hasta }
+      : periodoPorDefecto({ modalidad: forma?.modalidad || "por-recoleccion", ultimoHasta, hoy });
     // fecha_pedida puede ser anterior al periodo si se confirmó después: se
     // trae un margen y cobro.mjs decide con la fecha confirmada.
     const { data: solicitudes, error } = await sb.from("solicitudes_recoleccion")
@@ -127,12 +139,22 @@ export async function prepararPagoCon({ sb, deps }, { clienteId }) {
       .eq("cliente_id", clienteId).eq("estado", "completada")
       .gte("fecha_pedida", sumarDias(periodo.desde, -60)).lte("fecha_pedida", periodo.hasta);
     if (error) throw new Error(error.message);
-    const propuesta = proponerPago({
+    let propuesta = proponerPago({
       forma, requiereFactura: Boolean(cliente.requiere_factura), diasCredito: cliente.dias_credito,
       periodo, solicitudes: solicitudes || [], hoy,
     });
+    // Con borrador: se propone lo que se armó, salvo que la forma de cobro haya
+    // cambiado después; entonces se avisa y se propone lo nuevo.
+    let cambioForma = null;
+    if (borrador) {
+      const entonces = formaVigente(formas, new Date(borrador.creado));
+      const cambio = forma && entonces && forma.id !== entonces.id
+        && (Number(forma.monto) !== Number(entonces.monto) || forma.modalidad !== entonces.modalidad);
+      if (cambio) cambioForma = { antes: Number(borrador.subtotal), ahora: propuesta.subtotal };
+      else propuesta = { ...propuesta, ...totalesDe(Number(borrador.subtotal), Boolean(cliente.requiere_factura)) };
+    }
     return {
-      ok: true, propuesta, periodo, hoy, forma,
+      ok: true, propuesta, periodo, hoy, forma, borrador, cambioForma,
       traslape: traslapa(periodo, pagos),
       pagos: pagos.map((p) => ({ id: p.id, folio: p.folio, periodo_desde: p.periodo_desde, periodo_hasta: p.periodo_hasta, pago_estado: p.pago_estado })),
       cliente: { requiere_factura: Boolean(cliente.requiere_factura), dias_credito: Number(cliente.dias_credito) || 0 },

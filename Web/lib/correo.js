@@ -339,6 +339,28 @@ export async function correoSaldoResuelto({ correo, empresa, monto, aplicado, no
   });
 }
 
+/** A la OFICINA: la tarea de la mañana armó pagos automáticos por aprobar (db/036). */
+export async function correoBorradoresListos({ n, clientes = [] }) {
+  const fmt = (v) => new Intl.NumberFormat("es-MX", { style: "currency", currency: "MXN" }).format(Number(v) || 0);
+  const filas = clientes.slice(0, 30).map((c) =>
+    `<tr><td style="padding:6px 12px 6px 0">${esc(c.empresa)} <span style="color:#6b7a7c">(${esc(c.folio)})</span></td>`
+    + `<td style="padding:6px 12px 6px 0">${esc(c.periodo)}</td><td style="padding:6px 0;text-align:right">${esc(fmt(c.monto))}</td></tr>`).join("");
+  const mas = clientes.length > 30 ? `<p style="margin:8px 0 0;font-size:13px;color:#6b7a7c">…y ${clientes.length - 30} más.</p>` : "";
+  return enviar({
+    from: REMITENTE,
+    to: [CORREO_AVISOS],
+    subject: `${n} ${n === 1 ? "pago automático por aprobar" : "pagos automáticos por aprobar"}`,
+    html: plantilla(`
+      <h1 style="margin:0 0 16px;font-size:20px;color:#144C4F">Pagos por aprobar</h1>
+      <p style="margin:0 0 14px;font-size:14px">Se ${n === 1 ? "armó 1 pago" : `armaron ${n} pagos`} de periodos que ya terminaron.
+        Ningún cliente se ha enterado: les llega hasta que los apruebes.</p>
+      <table role="presentation" cellpadding="0" cellspacing="0" style="font-size:14px;line-height:1.5;width:100%">${filas}</table>
+      ${mas}
+      <p style="margin:24px 0 0"><a href="https://morcast.mx/admin/saldos"
+        style="background:#144C4F;color:#ffffff;text-decoration:none;padding:12px 20px;border-radius:8px;font-weight:bold;display:inline-block">Revisar y aprobar</a></p>`),
+  });
+}
+
 /** Al CLIENTE: la oficina le generó un pago con fecha límite. */
 export async function correoPagoGenerado({
   correo, empresa, concepto, periodo, subtotal, iva, total, fechaLimite, formaPago, enlace = "https://morcast.mx",
