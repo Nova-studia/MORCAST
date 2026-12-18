@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import {
@@ -12,6 +12,8 @@ import {
   accesoUsuarioClienteAccion, reenviarAccesoClienteAccion, agregarPuntoAccion, quitarPuntoAccion,
   cambiarServicioAccion,
 } from "@/app/acciones-clientes";
+import { cobroDeClienteAccion } from "@/app/acciones-cobro";
+import FichaFormaCobro from "@/components/admin/FichaFormaCobro";
 import { etiquetaEstado, resumenBorrado } from "@/lib/estado-cliente.mjs";
 import { pesos, fechaLarga } from "@/lib/portal-datos";
 
@@ -60,6 +62,9 @@ export default function FichaCliente() {
   const [cambio, setCambio] = useState(null);       // { estado, motivo }
   const [borrar, setBorrar] = useState(null);       // { texto }
   const [punto, setPunto] = useState(null);         // formulario de punto nuevo
+  const [cobro, setCobro] = useState(null);         // forma de cobro y pagos (18-dic-2026)
+  const datosRef = useRef(null);
+  const abrioEdicion = useRef(false);
 
   const cargar = async () => {
     const r = await fichaClienteAccion(id);
@@ -67,7 +72,20 @@ export default function FichaCliente() {
     setError("");
     setF(r);
   };
-  useEffect(() => { cargar(); }, [id]);
+  const cargarCobro = async () => {
+    const r = await cobroDeClienteAccion(id);
+    setCobro(r.ok ? r : { ok: false, motivo: r.motivo });
+  };
+  useEffect(() => { cargar(); cargarCobro(); }, [id]);
+
+  // "Editar" de la lista llega con ?editar=1: abre Datos en edición una sola vez.
+  useEffect(() => {
+    if (!f || abrioEdicion.current) return;
+    if (new URLSearchParams(window.location.search).get("editar") !== "1") return;
+    abrioEdicion.current = true;
+    setEditando(Object.fromEntries(CAMPOS.map(([k]) => [k, f.cliente[k] ?? ""])));
+    setTimeout(() => datosRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+  }, [f]);
 
   const correr = async (promesa, ok) => {
     setOcupado(true); setError(""); setAviso("");
@@ -183,7 +201,7 @@ export default function FichaCliente() {
       </div>
 
       {/* Datos */}
-      <div className="pt-card" style={{ marginBottom: "1.1rem" }}>
+      <div className="pt-card" style={{ marginBottom: "1.1rem", scrollMarginTop: "1rem" }} ref={datosRef} id="datos">
         <div className="pt-card-head" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <h2>Datos</h2>
           {!editando && <button className="pt-btn" onClick={() => setEditando(Object.fromEntries(CAMPOS.map(([k]) => [k, c[k] ?? ""])))}><PencilSimple /> Editar</button>}
@@ -219,6 +237,13 @@ export default function FichaCliente() {
           </>
         )}
       </div>
+
+      {/* Forma de cobro (18-dic-2026) */}
+      {cobro && !cobro.ok && <div className="pt-login-error" role="alert" style={{ marginBottom: "1.1rem" }}>{cobro.motivo}</div>}
+      {cobro?.ok && (
+        <FichaFormaCobro cliente={c} cobro={cobro} puedeEditar={cobro.puedeCobrar}
+          onCambio={() => { cargar(); cargarCobro(); }} />
+      )}
 
       {/* Puntos */}
       <div className="pt-card" style={{ marginBottom: "1.1rem" }}>

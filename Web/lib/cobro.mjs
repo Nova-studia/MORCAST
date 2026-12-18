@@ -224,3 +224,12 @@ export function mensajePushPago({ id, total, fechaLimite }) {
     datos: { tipo: "pago", id },
   };
 }
+
+/** { cliente_id: cuántos pagos vencidos } para la pastilla de la lista de clientes. */
+export function vencidosPorCliente(filas, hoy) {
+  const r = {};
+  for (const f of filas || []) {
+    if (f.pago_estado === "pendiente" && f.fecha_limite && f.fecha_limite < hoy) r[f.cliente_id] = (r[f.cliente_id] || 0) + 1;
+  }
+  return r;
+}

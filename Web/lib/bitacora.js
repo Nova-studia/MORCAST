@@ -136,6 +136,12 @@ export const TEXTO_ACCION = {
   servicio_cambiado: "Cambió un servicio de un punto",
   aplicar_saldo: "Aplicó un depósito al saldo",
   rechazar_saldo: "Rechazó un depósito",
+  // 18-dic-2026: forma de cobro y pagos (db/035).
+  forma_cobro_guardada: "Cambió la forma de cobro de un cliente",
+  pago_generado: "Generó un pago a un cliente",
+  pago_reenviado: "Reenvió el aviso de un pago",
+  pago_marcado: "Marcó un pago como pagado",
+  pago_cancelado: "Canceló un pago",
   confirmar_recoleccion: "Confirmó una recolección",
   rechazar_recoleccion: "Rechazó una recolección",
   // equipo 1 (6-oct-2026): ya se anotaban y salían con su clave cruda.
@@ -185,6 +191,7 @@ export const TEXTO_TABLA = {
   empleados: "empleado",
   gafetes: "gafete",
   movimientos_saldo: "movimiento de saldo",
+  formas_cobro: "forma de cobro",
   perfiles: "cuenta de acceso",
   roles: "rol",
   clientes: "cliente",

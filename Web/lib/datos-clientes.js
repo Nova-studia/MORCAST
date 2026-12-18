@@ -16,6 +16,7 @@ import { CLIENTES_ADMIN, USUARIOS_ADMIN } from "@/lib/admin-datos";
 import { sectoresDemoDeCliente } from "@/lib/datos-sectores";
 import { ordenarSectores } from "@/lib/sectores.mjs";
 import { filaClienteNuevo } from "@/lib/admin-app.mjs";
+import { hoyEnReynosa, vencidosPorCliente } from "@/lib/cobro.mjs";
 
 const ROLES_LEGIBLES = {
   dueno: "Dueño",
@@ -48,7 +49,7 @@ export async function listarClientes() {
   // ⚠️ Ya son CUATRO elementos aqui adentro. Si agregas una consulta más,
   // ajusta la desestructuración de abajo en el MISMO orden — si no, cada
   // resultado queda leyendo el dato de otro sin que nada truene.
-  const [{ data: clientes, error }, { data: saldos }, { data: conAcceso }, { data: puntosConSector }] = await Promise.all([
+  const [{ data: clientes, error }, { data: saldos }, { data: conAcceso }, { data: puntosConSector }, { data: pendientes }] = await Promise.all([
     supabase
       .from("clientes")
       .select("id, folio, empresa, contacto, correo, telefono, plan, estado, desde, dias_credito, limite_credito, nota_interna, requiere_factura, es_prueba")
@@ -61,6 +62,8 @@ export async function listarClientes() {
     // Sector de cada punto (db/023, lo calcula /admin/sectores). Un cliente
     // está en un sector si ALGUNO de sus puntos cae en él.
     supabase.from("domicilios").select("cliente_id, sectores ( clave, nombre, color )").not("sector_id", "is", null),
+    // Pagos pendientes (db/035): para la pastilla "Pago vencido" del renglón.
+    supabase.from("movimientos_saldo").select("cliente_id, pago_estado, fecha_limite").eq("pago_estado", "pendiente"),
   ]);
 
   if (error) {
@@ -69,6 +72,7 @@ export async function listarClientes() {
   }
 
   const porId = Object.fromEntries((saldos || []).map((s) => [s.cliente_id, s]));
+  const vencidos = vencidosPorCliente(pendientes, hoyEnReynosa());
   const conAccesoIds = new Set((conAcceso || []).map((p) => p.cliente_id));
   // { cliente_id: Map(clave → sector) }: sin repetir la letra si dos plantas
   // de la misma empresa caen en el mismo sector.
@@ -95,7 +99,10 @@ export async function listarClientes() {
     notaInterna: c.nota_interna || "",
     desde: c.desde,
     saldo: Number(porId[c.id]?.saldo ?? 0),
-    porPagar: Number(porId[c.id]?.cargos ?? 0),
+    // Cuenta corriente (db/035): saldo negativo = lo que debe. Los cargos
+    // ya pagados no son "por pagar".
+    porPagar: Math.max(0, -Number(porId[c.id]?.saldo ?? 0)),
+    vencidos: vencidos[c.id] || 0,
     tieneAcceso: conAccesoIds.has(c.id),
     // db/027: "¿Requiere factura?" y las cuentas de revisión de Apple/Google.
     requiereFactura: Boolean(c.requiere_factura),

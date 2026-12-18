@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   cobroDeClienteCon, prepararPagoCon, generarPagoCon, reenviarAvisoPagoCon, marcarPagadoCon, cancelarPagoCon,
+  guardarFormaCobroCon,
 } from "../lib/pagos-servidor.mjs";
 
 /**
@@ -311,4 +312,57 @@ test("correoPagoGenerado: al cliente, con total, IVA, fecha límite y botón al 
   } finally {
     globalThis.fetch = fetchOriginal;
   }
+});
+
+test("guardarFormaCobroCon inserta una forma nueva firmada por quien guarda", async () => {
+  const sb = falso({ clientes: [CLIENTE] });
+  const cambios = [];
+  const { ctx, llamadas } = contexto(sb, {
+    cambiarFactura: async (v) => { cambios.push(["factura", v]); return { ok: true }; },
+    cambiarPlazo: async (v) => { cambios.push(["plazo", v]); return { ok: true }; },
+  });
+  const r = await guardarFormaCobroCon(ctx, {
+    clienteId: "c1", forma: { modalidad: "semanal", monto: "1,200", recolecciones_semana: 2, forma_pago: "transferencia", nota: " lunes " },
+    requiereFactura: true, diasCredito: 0,
+  });
+  assert.equal(r.ok, true);
+  const f = sb.db.formas_cobro[0];
+  assert.equal(f.cliente_id, "c1");
+  assert.equal(f.creado_por, "yo");
+  assert.equal(f.monto, 1200);
+  assert.equal(f.nota, "lunes");
+  assert.deepEqual(cambios, [], "factura y plazo no cambiaron: no se tocan");
+  assert.equal(llamadas.anotar[0].accion, "forma_cobro_guardada");
+});
+
+test("guardarFormaCobroCon cambia factura y plazo solo si cambiaron", async () => {
+  const sb = falso({ clientes: [CLIENTE] });
+  const cambios = [];
+  const { ctx } = contexto(sb, {
+    cambiarFactura: async (v) => { cambios.push(["factura", v]); return { ok: true }; },
+    cambiarPlazo: async (v) => { cambios.push(["plazo", v]); return { ok: false, motivo: "sin permiso de clientes" }; },
+  });
+  const r = await guardarFormaCobroCon(ctx, {
+    clienteId: "c1", forma: { modalidad: "mensual", monto: 6200, recolecciones_semana: 3, forma_pago: "efectivo" },
+    requiereFactura: false, diasCredito: "15",
+  });
+  assert.equal(r.ok, true);
+  assert.deepEqual(cambios, [["factura", false], ["plazo", 15]]);
+  assert.deepEqual(r.avisos, ["sin permiso de clientes"]);
+});
+
+test("guardarFormaCobroCon rechaza datos malos y plazos raros sin escribir", async () => {
+  const sb = falso({ clientes: [CLIENTE] });
+  const { ctx } = contexto(sb);
+  assert.equal((await guardarFormaCobroCon(ctx, { clienteId: "c1", forma: { modalidad: "diaria", monto: 1, forma_pago: "efectivo" } })).ok, false);
+  assert.equal((await guardarFormaCobroCon(ctx, { clienteId: "c1", forma: { modalidad: "semanal", monto: 1, forma_pago: "efectivo" }, diasCredito: -3 })).ok, false);
+  assert.equal((sb.db.formas_cobro || []).length, 0);
+});
+
+test("guardarFormaCobroCon explica cuando la base no deja (sin permiso de precios)", async () => {
+  const sb = falso({ clientes: [CLIENTE] }, { "formas_cobro:insert": 'new row violates row-level security policy for table "formas_cobro"' });
+  const { ctx } = contexto(sb);
+  const r = await guardarFormaCobroCon(ctx, { clienteId: "c1", forma: { modalidad: "semanal", monto: 1, forma_pago: "efectivo" } });
+  assert.equal(r.ok, false);
+  assert.match(r.motivo, /permiso/);
 });

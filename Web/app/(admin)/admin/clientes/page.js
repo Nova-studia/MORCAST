@@ -6,6 +6,7 @@ import {
   X,
   Key,
   CheckCircle,
+  PencilSimple,
 } from "@phosphor-icons/react/dist/ssr";
 import { listarClientes, crearCliente } from "@/lib/datos-clientes";
 import { darAccesoACliente } from "@/app/acciones-alta-cliente";
@@ -246,7 +247,7 @@ export default function ClientesAdmin() {
                 <th>Estatus</th>
                 <th>Desde</th>
                 <th style={{ textAlign: "center" }}>Acceso</th>
-                <th>Precios</th>
+                <th>Editar · Precios</th>
               </tr>
             </thead>
             <tbody>
@@ -264,6 +265,12 @@ export default function ClientesAdmin() {
                     {/* Apple y Google revisan las apps con estas cuentas:
                         se ven aquí, pero no cuentan en totales (db/027). */}
                     {c.esPrueba && <span className="pt-badge prog" style={{ marginBottom: 4, display: "inline-block" }}>Cuenta de revisión</span>}
+                    {c.vencidos > 0 && (
+                      <span className="pt-badge mal" style={{ marginBottom: 4, display: "inline-block" }}
+                        title={`${c.vencidos} pago${c.vencidos === 1 ? "" : "s"} con la fecha límite pasada`}>
+                        Pago vencido
+                      </span>
+                    )}
                     <span style={{ display: "inline-flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
                       <span className="folio" style={{ fontSize: "0.8rem" }}>{c.id}</span>
                       {/* La(s) letra(s) del sector de sus puntos, del color
@@ -369,10 +376,17 @@ export default function ClientesAdmin() {
                     <span style={{ display: "block", color: "var(--mc-gris)", fontSize: "0.78rem" }}>
                       {c.requiereFactura ? "Factura: sí (+16 %)" : "Factura: no"}
                     </span>
-                    <button type="button" className="pt-btn" onClick={() => setPrecioDe(c.uuid)}
-                      aria-label={`Precios de ${c.empresa}`}>
-                      {puedePrecios ? "Precios" : "Ver precios"}
-                    </button>
+                    <span style={{ display: "inline-flex", gap: "0.35rem", flexWrap: "wrap" }}>
+                      {/* Editar (18-dic-2026): la ficha ya tenía Editar, pero solo se
+                          llegaba pulsando el nombre y nadie lo notaba. */}
+                      <a className="pt-btn" href={`/admin/clientes/${c.uuid}?editar=1`} aria-label={`Editar ${c.empresa}`}>
+                        <PencilSimple /> Editar
+                      </a>
+                      <button type="button" className="pt-btn" onClick={() => setPrecioDe(c.uuid)}
+                        aria-label={`Precios de ${c.empresa}`}>
+                        {puedePrecios ? "Precios" : "Ver precios"}
+                      </button>
+                    </span>
                   </td>
                 </tr>
               ))}

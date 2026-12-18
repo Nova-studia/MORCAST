@@ -15,7 +15,7 @@
  */
 import {
   hoyEnReynosa, formaVigente, periodoPorDefecto, proponerPago, validarPago, estadoDePago,
-  resumenAbonos, traslapa, mensajePushPago, periodoLegible, sumarDias, FORMAS_PAGO,
+  resumenAbonos, traslapa, mensajePushPago, periodoLegible, sumarDias, FORMAS_PAGO, validarFormaCobro,
 } from "./cobro.mjs";
 
 export const COLUMNAS_PAGO = "id, folio, cliente_id, tipo, concepto, monto, subtotal, iva, estado, pago_estado, "
@@ -275,4 +275,44 @@ export async function cancelarPagoCon({ sb, anotar, deps }, { clienteId, pagoId,
     (deps.log || console).error("[pagos] cancelar:", e?.message || e);
     return { ok: false, motivo: "No se pudo cancelar el pago. Intenta de nuevo." };
   }
+}
+
+/**
+ * Guarda una forma de cobro nueva (la de antes queda en el historial).
+ * Aquí `sb` es la SESIÓN de quien guarda: la base decide (permiso precios).
+ * Factura y plazo viven en `clientes`; si cambiaron, se piden a
+ * deps.cambiarFactura / deps.cambiarPlazo (cada una con su propio candado).
+ */
+export async function guardarFormaCobroCon({ sb, anotar, actor, deps = {} }, { clienteId, forma, requiereFactura, diasCredito }) {
+  const v = validarFormaCobro(forma);
+  if (!v.ok) return v;
+  const plazo = diasCredito === undefined || diasCredito === null || diasCredito === "" ? null : Number(diasCredito);
+  if (plazo !== null && (!Number.isInteger(plazo) || plazo < 0 || plazo > 120)) {
+    return { ok: false, motivo: "El plazo para pagar va de 0 a 120 días." };
+  }
+  const { data: actual } = await sb.from("clientes").select("id, folio, requiere_factura, dias_credito").eq("id", clienteId).maybeSingle();
+  if (!actual) return { ok: false, motivo: "No encontramos ese cliente." };
+  const { data, error } = await sb.from("formas_cobro")
+    .insert({ ...v.limpio, cliente_id: clienteId, creado_por: actor.id }).select("id").single();
+  if (error) {
+    if (/row-level security|permission/i.test(error.message)) {
+      return { ok: false, motivo: 'Para cambiar cuánto se le cobra a un cliente necesitas el permiso "Precios". Pídeselo al dueño.' };
+    }
+    (deps.log || console).error("[pagos] forma de cobro:", error.message);
+    return { ok: false, motivo: "No se guardó la forma de cobro. Intenta de nuevo." };
+  }
+  const avisos = [];
+  if (typeof requiereFactura === "boolean" && requiereFactura !== Boolean(actual.requiere_factura) && deps.cambiarFactura) {
+    const r = await deps.cambiarFactura(requiereFactura);
+    if (!r?.ok) avisos.push(r?.motivo || "No se cambió la factura.");
+  }
+  if (plazo !== null && plazo !== (Number(actual.dias_credito) || 0) && deps.cambiarPlazo) {
+    const r = await deps.cambiarPlazo(plazo);
+    if (!r?.ok) avisos.push(r?.motivo || "No se cambió el plazo.");
+  }
+  await anotar({
+    accion: "forma_cobro_guardada", tabla: "formas_cobro", registroId: data?.id || clienteId,
+    detalle: { cliente: actual.folio, ...v.limpio, nota: undefined, requiereFactura, plazo },
+  });
+  return { ok: true, id: data?.id, avisos };
 }

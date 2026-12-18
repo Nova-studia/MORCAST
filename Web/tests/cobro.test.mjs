@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   MODALIDADES_COBRO, FORMAS_PAGO, hoyEnReynosa, sumarDias, validarFormaCobro, formaVigente,
   periodoPorDefecto, contarCompletadas, totalesDe, proponerPago, validarPago, estadoDePago,
-  resumenAbonos, traslapa, mensajePushPago, fechaLarga, dinero,
+  resumenAbonos, traslapa, mensajePushPago, fechaLarga, dinero, vencidosPorCliente,
 } from "../lib/cobro.mjs";
 
 test("catálogos de modalidad y forma de pago", () => {
@@ -185,4 +185,13 @@ test("mensajePushPago", () => {
 test("fechaLarga y dinero", () => {
   assert.equal(fechaLarga("2027-01-02"), "2 de enero de 2027");
   assert.equal(dinero(1624), "$1,624.00");
+});
+
+test("vencidosPorCliente cuenta solo pendientes con fecha límite pasada", () => {
+  assert.deepEqual(vencidosPorCliente([
+    { cliente_id: "a", pago_estado: "pendiente", fecha_limite: "2026-12-17" },
+    { cliente_id: "a", pago_estado: "pendiente", fecha_limite: "2026-12-01" },
+    { cliente_id: "b", pago_estado: "pendiente", fecha_limite: "2026-12-18" },
+    { cliente_id: "c", pago_estado: "pagado", fecha_limite: "2026-12-01" },
+  ], "2026-12-18"), { a: 2 });
 });
